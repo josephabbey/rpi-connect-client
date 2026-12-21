@@ -1,0 +1,24 @@
+{
+  "name": "pish",
+  "version": "0.1.0",
+  "description": "Terminal client for the Raspberry Pi Connect remote shell",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "pish": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "bun run src/cli.ts",
+    "dev": "bun run src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1",
+    "werift": "^0.29.4"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}

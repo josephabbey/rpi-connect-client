@@ -1,0 +1,422 @@
+#!/usr/bin/env bun
+import { signIn } from "./auth.ts";
+import {
+  clearSession,
+  loadSession,
+  saveCookies,
+  saveSession,
+  sessionPath,
+} from "./config.ts";
+import type { Device } from "./connect.ts";
+import { ConnectClient } from "./connect.ts";
+import { CancelledError, errorMessage, PishError } from "./errors.ts";
+import type { RtcSession } from "./rtc.ts";
+import { openShell } from "./rtc.ts";
+import { runTerminal } from "./terminal.ts";
+
+export const VERSION = "0.1.0";
+
+export const USAGE = `pish ${VERSION} — Raspberry Pi Connect remote shell
+
+Usage:
+  pish signin [--browser <path>]   Sign in with a Raspberry Pi ID (opens a browser)
+  pish <device> [--relay]          Open a remote shell on a device (name or ID)
+  pish devices                     List devices on this account
+  pish signout                     Remove the saved session and browser profile
+  pish --help                      Show this help
+  pish --version                   Show the version
+
+Examples:
+  pish signin
+  pish raspberrypi
+
+Environment:
+  PISH_BROWSER       Chromium-based browser to use for sign-in
+  PISH_CONFIG_DIR    Directory for the session and browser profile
+                     (default: ~/.config/pish)
+`;
+
+function writeOut(text: string): void {
+  process.stdout.write(text);
+}
+
+function writeErr(text: string): void {
+  process.stderr.write(text);
+}
+
+async function helpFor(
+  command: "signin" | "devices" | "signout",
+): Promise<number> {
+  if (command === "signin") {
+    writeOut(`Usage: pish signin [--browser <path>]
+
+Opens a Chromium-based browser window on https://connect.raspberrypi.com.
+Sign in with your Raspberry Pi ID (including any verification step) and the
+window closes automatically once the session is ready. The browser profile is
+kept in the pish config directory so subsequent sign-ins are quicker.
+
+Options:
+  --browser <path>   Use a specific Chromium/Chrome executable
+`);
+  } else if (command === "devices") {
+    writeOut(
+      "Usage: pish devices\n\nList the devices on the signed-in Connect account.\n",
+    );
+  } else {
+    writeOut(
+      "Usage: pish signout\n\nRemove the saved session cookies and the local sign-in browser profile.\n",
+    );
+  }
+  return 0;
+}
+
+function parseSignInArgs(args: string[]): {
+  browserPath?: string;
+  help?: boolean;
+} {
+  let browserPath: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "-h" || arg === "--help") return { help: true };
+    if (arg === "--browser") {
+      const value = args[++i];
+      if (!value) throw new PishError("Option --browser requires a path.");
+      browserPath = value;
+      continue;
+    }
+    if (arg.startsWith("--browser=")) {
+      const value = arg.slice("--browser=".length);
+      if (!value) throw new PishError("Option --browser requires a path.");
+      browserPath = value;
+      continue;
+    }
+    if (arg.startsWith("-"))
+      throw new PishError(`Unknown option for signin: ${arg}`);
+    throw new PishError(`Unexpected argument for signin: ${arg}`);
+  }
+  return { browserPath };
+}
+
+async function commandSignIn(args: string[]): Promise<number> {
+  const parsed = parseSignInArgs(args);
+  if (parsed.help) return helpFor("signin");
+
+  const session = await signIn({
+    browserPath: parsed.browserPath,
+    onStatus: (message) => writeErr(`${message}\n`),
+  });
+
+  writeOut(
+    `Signed in to Raspberry Pi Connect. Session saved to ${sessionPath()} (${session.cookies.length} cookies).\n` +
+      'Run "pish devices" to see your devices, or "pish <device>" to connect.\n',
+  );
+  return 0;
+}
+
+async function commandSignOut(args: string[]): Promise<number> {
+  for (const arg of args) {
+    if (arg === "-h" || arg === "--help") return helpFor("signout");
+    throw new PishError(`Unexpected argument for signout: ${arg}`);
+  }
+  const session = loadSessionExists();
+  clearSession({ profile: true });
+  if (session)
+    writeOut("Signed out. Local session and browser profile removed.\n");
+  else writeOut("Signed out. Local browser profile removed.\n");
+  return 0;
+}
+
+function loadSessionExists(): boolean {
+  try {
+    return loadSession() !== null;
+  } catch {
+    return true;
+  }
+}
+
+function formatDevices(devices: Device[]): string {
+  if (devices.length === 0) return "No devices found on this account.\n";
+  const headers = ["NAME", "STATUS", "SHELL", "VERSION", "ID"];
+  const rows = devices.map((device) => [
+    device.name || device.id,
+    device.online ? "online" : "offline",
+    device.shell ? "yes" : "no",
+    device.version || "-",
+    device.id,
+  ]);
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...rows.map((row) => row[index]!.length)),
+  );
+  const renderRow = (row: string[]): string =>
+    row
+      .map((cell, index) =>
+        index === row.length - 1 ? cell : cell.padEnd(widths[index]!),
+      )
+      .join("  ")
+      .trimEnd();
+  return [renderRow(headers), ...rows.map(renderRow)].join("\n") + "\n";
+}
+
+async function commandDevices(args: string[]): Promise<number> {
+  for (const arg of args) {
+    if (arg === "-h" || arg === "--help") return helpFor("devices");
+    throw new PishError(`Unexpected argument for devices: ${arg}`);
+  }
+  const session = loadSession();
+  if (!session) {
+    throw new PishError('Not signed in.\nRun "pish signin" to sign in.');
+  }
+  const client = new ConnectClient({ cookies: session.cookies });
+  try {
+    const devices = await client.devices();
+    writeOut(formatDevices(devices));
+    if (client.cookiesDirty) {
+      try {
+        saveCookies(client.getCookies());
+        client.markCookiesClean();
+      } catch {
+        // Cookie persistence is best effort.
+      }
+    }
+    return 0;
+  } catch (error) {
+    if (client.cookiesDirty) {
+      try {
+        saveCookies(client.getCookies());
+        client.markCookiesClean();
+      } catch {
+        // Best effort.
+      }
+    }
+    throw error;
+  }
+}
+
+function findDevice(devices: Device[], query: string): Device | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const bare = lower.endsWith(".local") ? lower.slice(0, -6) : lower;
+
+  const byId =
+    devices.find((device) => device.id === trimmed) ??
+    devices.find((device) => device.id.toLowerCase() === lower);
+  if (byId) return byId;
+
+  const byName = devices.find((device) => device.name.toLowerCase() === lower);
+  if (byName) return byName;
+
+  return (
+    devices.find((device) => {
+      const name = device.name.toLowerCase();
+      const stripped = name.endsWith(".local") ? name.slice(0, -6) : name;
+      return stripped === bare;
+    }) ?? null
+  );
+}
+
+async function commandConnect(args: string[]): Promise<number> {
+  let relayOnly = false;
+  let deviceQuery: string | undefined;
+
+  for (const arg of args) {
+    if (arg === "-h" || arg === "--help") {
+      writeOut(USAGE);
+      return 0;
+    }
+    if (arg === "--relay") {
+      relayOnly = true;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      throw new PishError(`Unknown option: ${arg}`);
+    }
+    if (deviceQuery !== undefined) {
+      throw new PishError("Only one device can be specified.");
+    }
+    deviceQuery = arg;
+  }
+
+  if (!deviceQuery) {
+    throw new PishError(
+      'Specify a device name or ID. Run "pish --help" for usage.',
+    );
+  }
+
+  const session = loadSession();
+  if (!session) {
+    throw new PishError('Not signed in.\nRun "pish signin" to sign in.');
+  }
+
+  const client = new ConnectClient({ cookies: session.cookies });
+  const persistCookies = (): void => {
+    if (!client.cookiesDirty) return;
+    try {
+      saveCookies(client.getCookies());
+      client.markCookiesClean();
+    } catch {
+      // Cookie persistence is best effort.
+    }
+  };
+
+  let target: Device | null;
+  try {
+    const devices = await client.devices();
+    persistCookies();
+    target = findDevice(devices, deviceQuery);
+    if (!target) {
+      const available = devices
+        .map((device) => device.name || device.id)
+        .sort((a, b) => a.localeCompare(b));
+      throw new PishError(
+        available.length === 0
+          ? `No device named "${deviceQuery}" was found, and this account has no devices.`
+          : `No device named "${deviceQuery}" was found. Available devices: ${available.join(", ")}.`,
+      );
+    }
+    if (!target.online) {
+      throw new PishError(
+        `Device "${target.name || target.id}" is offline. Make sure it is powered on and rpi-connect is running.`,
+      );
+    }
+  } catch (error) {
+    persistCookies();
+    throw error;
+  }
+
+  const controller = new AbortController();
+  let interrupted = false;
+  const onSigint = (): void => {
+    interrupted = true;
+    controller.abort();
+  };
+  process.once("SIGINT", onSigint);
+
+  let rtcSession: RtcSession | null = null;
+  writeErr(`Connecting to ${target.name || target.id}...\n`);
+  try {
+    rtcSession = await openShell({
+      client,
+      device: target,
+      relayOnly,
+      signal: controller.signal,
+      log: (message) => writeErr(`${message}\n`),
+    });
+    process.off("SIGINT", onSigint);
+    persistCookies();
+
+    const reason = await runTerminal(rtcSession);
+    persistCookies();
+    if (reason && reason !== "Disconnected.") {
+      writeErr(`${reason}\n`);
+    }
+    return 0;
+  } catch (error) {
+    process.off("SIGINT", onSigint);
+    persistCookies();
+    if (
+      interrupted ||
+      (error instanceof Error && error.name === "AbortError")
+    ) {
+      throw new CancelledError();
+    }
+    throw error;
+  } finally {
+    if (rtcSession) {
+      await rtcSession.close().catch(() => {});
+    }
+    persistCookies();
+  }
+}
+
+async function dispatch(argv: string[]): Promise<number> {
+  if (argv.length === 0) {
+    writeErr(USAGE);
+    return 1;
+  }
+
+  const first = argv[0]!;
+  if (first === "-h" || first === "--help" || first === "help") {
+    writeOut(USAGE);
+    return 0;
+  }
+  if (first === "-v" || first === "--version" || first === "version") {
+    writeOut(`pish ${VERSION}\n`);
+    return 0;
+  }
+  if (first === "signin" || first === "sign-in" || first === "login") {
+    return commandSignIn(argv.slice(1));
+  }
+  if (first === "signout" || first === "sign-out" || first === "logout") {
+    return commandSignOut(argv.slice(1));
+  }
+  if (first === "devices" || first === "ls") {
+    return commandDevices(argv.slice(1));
+  }
+  return commandConnect(argv);
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  try {
+    return await dispatch(argv);
+  } catch (error) {
+    if (error instanceof CancelledError) {
+      if (error.message && error.message !== "Cancelled.") {
+        writeErr(`pish: ${error.message}\n`);
+      }
+      return 130;
+    }
+    if (error instanceof PishError) {
+      writeErr(
+        error.message
+          .split("\n")
+          .map((line) => `pish: ${line}`)
+          .join("\n") + "\n",
+      );
+      return 1;
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+      return 130;
+    }
+    if (process.env.PISH_DEBUG) {
+      writeErr(
+        `pish: ${error instanceof Error && error.stack ? error.stack : String(error)}\n`,
+      );
+    } else {
+      writeErr(`pish: ${errorMessage(error)}\n`);
+    }
+    return 1;
+  }
+}
+
+function flushStream(stream: NodeJS.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(done, 100);
+    try {
+      if (stream.writable) {
+        stream.write("", () => {
+          clearTimeout(timer);
+          done();
+        });
+      } else {
+        clearTimeout(timer);
+        done();
+      }
+    } catch {
+      clearTimeout(timer);
+      done();
+    }
+  });
+}
+
+if (import.meta.main) {
+  const code = await runCli(process.argv.slice(2));
+  await Promise.all([flushStream(process.stdout), flushStream(process.stderr)]);
+  process.exit(code);
+}
