@@ -4,7 +4,13 @@ import { join } from "node:path";
 import type { BrowserContext, Cookie } from "playwright-core";
 import { chromium } from "playwright-core";
 import type { Session, StoredCookie } from "./config.ts";
-import { connectBaseUrl, ensureProfileDir, saveSession } from "./config.ts";
+import {
+  loadSession,
+  sessionPath,
+  connectBaseUrl,
+  ensureProfileDir,
+  saveSession,
+} from "./config.ts";
 import { ConnectClient } from "./connect.ts";
 import { CancelledError, errorMessage, PishError } from "./errors.ts";
 
@@ -13,6 +19,8 @@ export interface SignInOptions {
   /** How long to wait for the user to finish signing in. */
   timeoutMs?: number;
   onStatus?: (message: string) => void;
+  /** Force re-signin even if valid session exists */
+  force?: boolean;
 }
 
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -111,8 +119,7 @@ export function findBrowser(explicitPath?: string): string {
     );
   } else if (process.platform === "win32") {
     const programFiles = process.env.PROGRAMFILES ?? "C:\\Program Files";
-    const programFilesX86 =
-      process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
+    const programFilesX86 = process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
     const localAppData = process.env.LOCALAPPDATA ?? "";
     absoluteCandidates.push(
       join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
@@ -167,8 +174,195 @@ function toStoredCookie(cookie: Cookie): StoredCookie {
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export interface AutoRefreshOptions {
+  browserPath?: string;
+  onStatus?: (message: string) => void;
+  timeoutMs?: number;
+}
+
+/**
+ * Silently renew the Raspberry Pi Connect session using the Raspberry Pi ID
+ * session kept in the persistent browser profile. This runs the same OAuth
+ * round-trip as clicking "Sign in with Raspberry Pi ID" in a browser window,
+ * but headlessly: if the ID session is still valid, Connect issues a fresh
+ * _connect_session cookie without any user interaction.
+ *
+ * Returns the new session, or null when the ID session itself has expired
+ * (or no browser/profile is available) so the caller can fall back to the
+ * manual sign-in flow.
+ */
+export async function autoRefreshSession(
+  options: AutoRefreshOptions = {},
+): Promise<Session | null> {
+  const baseUrl = connectBaseUrl();
+  const connectHost = new URL(baseUrl).hostname;
+  const profile = ensureProfileDir();
+
+  // No browser profile yet means no Raspberry Pi ID session to reuse.
+  if (!existsSync(join(profile, "Default", "Cookies"))) return null;
+
+  let browserPath: string;
+  try {
+    browserPath = findBrowser(options.browserPath);
+  } catch {
+    return null;
+  }
+
+  const status = options.onStatus ?? (() => {});
+  let context: BrowserContext;
+  try {
+    context = await chromium.launchPersistentContext(profile, {
+      headless: true,
+      executablePath: browserPath,
+      viewport: null,
+      args: [
+        "--disable-blink-features=AutomationControlled",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--password-store=basic",
+      ],
+    });
+  } catch {
+    return null;
+  }
+
+  let closed = false;
+  context.on("close", () => {
+    closed = true;
+  });
+
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
+
+  try {
+    const page = context.pages()[0] ?? (await context.newPage());
+    try {
+      await page.goto(`${baseUrl}/sign-in`, {
+        waitUntil: "domcontentloaded",
+        timeout: 30_000,
+      });
+    } catch {
+      return null;
+    }
+
+    status("Refreshing session using your Raspberry Pi ID session...");
+
+    const client = new ConnectClient({ baseUrl, cookies: [] });
+    let clicked = false;
+
+    while (Date.now() < deadline && !closed) {
+      let browserCookies: Cookie[];
+      try {
+        browserCookies = await context.cookies();
+      } catch {
+        return null;
+      }
+
+      // If the browser already carries a valid Connect session (for example
+      // because /sign-in redirected to /devices), reuse it.
+      const connectCookies = browserCookies
+        .filter((cookie) => cookieCoversConnect(cookie.domain, connectHost))
+        .map(toStoredCookie);
+
+      if (connectCookies.length > 0) {
+        client.setCookies(connectCookies);
+        try {
+          if (await client.checkAuthenticated()) {
+            const session: Session = {
+              version: 1,
+              savedAt: new Date().toISOString(),
+              cookies: client.getCookies(),
+            };
+            saveSession(session);
+            return session;
+          }
+        } catch {
+          // Keep waiting for the redirect / cookie to settle.
+        }
+      }
+
+      // A redirect to the ID sign-in page means the ID session has expired
+      // too, so a manual sign-in is required. Stop early instead of waiting
+      // for the timeout.
+      try {
+        const current = new URL(page.url());
+        if (
+          current.hostname === "id.raspberrypi.com" &&
+          current.pathname.startsWith("/sign-in")
+        ) {
+          return null;
+        }
+      } catch {
+        // Ignore transient/invalid URLs.
+      }
+
+      if (!clicked) {
+        // The Connect sign-in page submits /auth/raspberry_pi via its primary
+        // button. Trigger it so the browser performs the OAuth redirects.
+        try {
+          const button = page
+            .locator('form[action="/auth/raspberry_pi"] button.button--primary')
+            .first();
+          if ((await button.count()) > 0) {
+            clicked = true;
+            // click() can reject if the page navigates under it; ignore that.
+            await button.click({ timeout: 5_000 }).catch(() => {});
+          }
+        } catch {
+          // Keep polling; the page may still be loading.
+        }
+      }
+
+      await delay(500);
+    }
+
+    return null;
+  } finally {
+    if (!closed) {
+      try {
+        await context.close();
+      } catch {
+        // Ignore browser shutdown errors.
+      }
+    }
+  }
+}
+
 export async function signIn(options: SignInOptions = {}): Promise<Session> {
   const baseUrl = connectBaseUrl();
+
+  // Reuse an already-valid session instead of opening a browser every time.
+  // This avoids re-running the manual Turnstile / 2FA flow on every command.
+  if (!options.force) {
+    let saved: Session | null = null;
+    try {
+      saved = loadSession();
+    } catch {
+      saved = null;
+    }
+    if (saved) {
+      const probe = new ConnectClient({ baseUrl, cookies: saved.cookies });
+      try {
+        if (await probe.checkAuthenticated()) {
+          return saved;
+        }
+      } catch {
+        // Session is expired or invalid; fall through to the browser flow.
+      }
+    }
+  }
+
+  // If the Connect session itself has expired, try to renew it silently
+  // using the Raspberry Pi ID session already stored in the browser profile.
+  if (!options.force) {
+    const refreshed = await autoRefreshSession({
+      browserPath: options.browserPath,
+      onStatus: options.onStatus,
+    });
+    if (refreshed) return refreshed;
+  }
+
   const connectHost = new URL(baseUrl).hostname;
   const browserPath = findBrowser(options.browserPath);
   const status = options.onStatus ?? (() => {});
@@ -253,9 +447,7 @@ export async function signIn(options: SignInOptions = {}): Promise<Session> {
       await delay(500);
       if (cancelled) throw new CancelledError();
       if (closed) {
-        throw new PishError(
-          "The browser window was closed before sign-in completed.",
-        );
+        throw new PishError("The browser window was closed before sign-in completed.");
       }
 
       let browserCookies: Cookie[];

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { signIn } from "./auth.ts";
+import { autoRefreshSession, signIn } from "./auth.ts";
+import type { Session } from "./config.ts";
 import {
   clearSession,
   loadSession,
@@ -9,7 +10,12 @@ import {
 } from "./config.ts";
 import type { Device } from "./connect.ts";
 import { ConnectClient } from "./connect.ts";
-import { CancelledError, errorMessage, PishError } from "./errors.ts";
+import {
+  CancelledError,
+  PishError,
+  SessionExpiredError,
+  errorMessage,
+} from "./errors.ts";
 import type { RtcSession } from "./rtc.ts";
 import { openShell } from "./rtc.ts";
 import { runTerminal } from "./terminal.ts";
@@ -44,18 +50,59 @@ function writeErr(text: string): void {
   process.stderr.write(text);
 }
 
+/**
+ * Try to renew an expired Connect session silently using the Raspberry Pi ID
+ * session in the persistent browser profile. Returns the refreshed session
+ * or null when a manual sign-in is needed.
+ */
+async function tryAutoRefresh(): Promise<Session | null> {
+  try {
+    return await autoRefreshSession({
+      onStatus: (message) => writeErr(`${message}\n`),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Load the saved session, refreshing it automatically if it has expired. */
+async function loadUsableSession(): Promise<Session | null> {
+  let session: Session | null = null;
+  try {
+    session = loadSession();
+  } catch {
+    session = null;
+  }
+  if (session) return session;
+  // No saved session: the browser profile may still hold a valid Raspberry Pi
+  // ID session, in which case we can create a Connect session silently.
+  return tryAutoRefresh();
+}
+
+function persistClientCookies(client: ConnectClient): void {
+  if (!client.cookiesDirty) return;
+  try {
+    saveCookies(client.getCookies());
+    client.markCookiesClean();
+  } catch {
+    // Cookie persistence is best effort.
+  }
+}
+
 async function helpFor(
   command: "signin" | "devices" | "signout",
 ): Promise<number> {
   if (command === "signin") {
-    writeOut(`Usage: pish signin [--browser <path>]
+    writeOut(`Usage: pish signin [--force] [--browser <path>]
 
 Opens a Chromium-based browser window on https://connect.raspberrypi.com.
 Sign in with your Raspberry Pi ID (including any verification step) and the
 window closes automatically once the session is ready. The browser profile is
-kept in the pish config directory so subsequent sign-ins are quicker.
+kept in the pish config directory, so the Raspberry Pi ID session can renew
+the Connect session later automatically (headlessly) when it expires.
 
 Options:
+  --force            Force a fresh manual sign-in in the browser
   --browser <path>   Use a specific Chromium/Chrome executable
 `);
   } else if (command === "devices") {
@@ -73,11 +120,17 @@ Options:
 function parseSignInArgs(args: string[]): {
   browserPath?: string;
   help?: boolean;
+  force?: boolean;
 } {
   let browserPath: string | undefined;
+  let force = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "-h" || arg === "--help") return { help: true };
+    if (arg === "--force") {
+      force = true;
+      continue;
+    }
     if (arg === "--browser") {
       const value = args[++i];
       if (!value) throw new PishError("Option --browser requires a path.");
@@ -94,7 +147,7 @@ function parseSignInArgs(args: string[]): {
       throw new PishError(`Unknown option for signin: ${arg}`);
     throw new PishError(`Unexpected argument for signin: ${arg}`);
   }
-  return { browserPath };
+  return { browserPath, force };
 }
 
 async function commandSignIn(args: string[]): Promise<number> {
@@ -103,6 +156,7 @@ async function commandSignIn(args: string[]): Promise<number> {
 
   const session = await signIn({
     browserPath: parsed.browserPath,
+    force: parsed.force === true,
     onStatus: (message) => writeErr(`${message}\n`),
   });
 
@@ -162,32 +216,28 @@ async function commandDevices(args: string[]): Promise<number> {
     if (arg === "-h" || arg === "--help") return helpFor("devices");
     throw new PishError(`Unexpected argument for devices: ${arg}`);
   }
-  const session = loadSession();
+  const session = await loadUsableSession();
   if (!session) {
     throw new PishError('Not signed in.\nRun "pish signin" to sign in.');
   }
-  const client = new ConnectClient({ cookies: session.cookies });
+  let client = new ConnectClient({ cookies: session.cookies });
   try {
-    const devices = await client.devices();
-    writeOut(formatDevices(devices));
-    if (client.cookiesDirty) {
-      try {
-        saveCookies(client.getCookies());
-        client.markCookiesClean();
-      } catch {
-        // Cookie persistence is best effort.
-      }
+    let devices: Device[];
+    try {
+      devices = await client.devices();
+    } catch (error) {
+      if (!(error instanceof SessionExpiredError)) throw error;
+      // The Connect session expired; renew it silently from the ID session.
+      const refreshed = await tryAutoRefresh();
+      if (!refreshed) throw error;
+      client = new ConnectClient({ cookies: refreshed.cookies });
+      devices = await client.devices();
     }
+    writeOut(formatDevices(devices));
+    persistClientCookies(client);
     return 0;
   } catch (error) {
-    if (client.cookiesDirty) {
-      try {
-        saveCookies(client.getCookies());
-        client.markCookiesClean();
-      } catch {
-        // Best effort.
-      }
-    }
+    persistClientCookies(client);
     throw error;
   }
 }
@@ -243,25 +293,28 @@ async function commandConnect(args: string[]): Promise<number> {
     );
   }
 
-  const session = loadSession();
+  const session = await loadUsableSession();
   if (!session) {
     throw new PishError('Not signed in.\nRun "pish signin" to sign in.');
   }
 
-  const client = new ConnectClient({ cookies: session.cookies });
-  const persistCookies = (): void => {
-    if (!client.cookiesDirty) return;
-    try {
-      saveCookies(client.getCookies());
-      client.markCookiesClean();
-    } catch {
-      // Cookie persistence is best effort.
-    }
-  };
+  let client = new ConnectClient({ cookies: session.cookies });
+  let persistCookies = (): void => persistClientCookies(client);
 
   let target: Device | null;
   try {
-    const devices = await client.devices();
+    let devices: Device[];
+    try {
+      devices = await client.devices();
+    } catch (error) {
+      if (!(error instanceof SessionExpiredError)) throw error;
+      // The Connect session expired; renew it silently from the ID session.
+      const refreshed = await tryAutoRefresh();
+      if (!refreshed) throw error;
+      client = new ConnectClient({ cookies: refreshed.cookies });
+      persistCookies = (): void => persistClientCookies(client);
+      devices = await client.devices();
+    }
     persistCookies();
     target = findDevice(devices, deviceQuery);
     if (!target) {

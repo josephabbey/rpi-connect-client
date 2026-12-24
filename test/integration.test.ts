@@ -6,6 +6,13 @@ import { openShell } from "../src/rtc.ts";
 
 const DEVICE_ID = "22222222-aaaa-4bbb-8ccc-000000000002";
 const CSRF = "test-csrf-token";
+const MOCK_MOTD = "Linux netley 6.18\r\nRuined Abbeys\r\n";
+const MOCK_PROMPT = "pi@netley:~$ ";
+
+function preludeMarker(command: string): string | null {
+  const match = /printf '\\n%s%s' '([^']*)' '([^']*)'/.exec(command);
+  return match ? `${match[1]}${match[2]}` : null;
+}
 
 interface PendingConnection {
   offer: { type: string; sdp: string };
@@ -70,7 +77,7 @@ beforeAll(() => {
         return Response.json({ iceServers: [] });
       }
 
-      const connsMatch = /^\/devices\/([^/]+)\/connections$/.exec(path);
+      const connsMatch = /^\/devices\/([^/]+)\/shell\/connections$/.exec(path);
       if (connsMatch && request.method === "POST") {
         const body = (await request.json()) as { type: string; sdp: string };
         if (body?.type !== "offer" || typeof body.sdp !== "string") {
@@ -83,7 +90,7 @@ beforeAll(() => {
           status: 201,
           headers: {
             "content-type": "application/json",
-            location: `${path}/${id}`,
+            location: `/devices/${connsMatch[1]}/connections/${id}`,
           },
         });
       }
@@ -148,6 +155,8 @@ describe("openShell end-to-end against a mock signaling server", () => {
       if (channel.label === "shell") {
         shellChannel = channel;
         channel.onopen = () => {
+          // Simulate the shell prompt that appears before the MOTD prelude.
+          channel.send(MOCK_PROMPT);
           // The daemon creates the "resize" channel once the shell is up.
           resizeChannel = dev.createDataChannel("resize");
           resizeChannel.onmessage = (message: any) => {
@@ -156,6 +165,20 @@ describe("openShell end-to-end against a mock signaling server", () => {
           resizeChannel.onopen = () => {};
         };
         channel.onmessage = (message: any) => {
+          const text =
+            typeof message.data === "string"
+              ? message.data
+              : Buffer.from(message.data).toString("utf8");
+          const marker = preludeMarker(text);
+          if (marker) {
+            if (text.includes("cat /run/motd.dynamic")) {
+              // The shell prints the MOTD, then the marker, then its prompt.
+              channel.send(`${MOCK_MOTD}\n${marker}${MOCK_PROMPT}`);
+            } else {
+              channel.send(`\n${marker}`);
+            }
+            return;
+          }
           shellBytes = Buffer.concat([shellBytes, Buffer.from(message.data)]);
           channel.send(message.data);
         };
@@ -228,6 +251,11 @@ describe("openShell end-to-end against a mock signaling server", () => {
       // Data sent through the session must be echoed back by the device.
       const received: Buffer[] = [];
       const off = session.onData((data) => received.push(data));
+      // The login MOTD is buffered until the terminal attaches, and the
+      // prelude commands themselves are hidden.
+      const initial = Buffer.concat(received).toString("utf8");
+      expect(initial).toContain("Ruined Abbeys");
+      expect(initial).not.toContain("stty -echo");
       const payload = Buffer.from("hello pish\n");
       expect(session.send(payload)).toBe(true);
       await Bun.sleep(500);
@@ -236,6 +264,7 @@ describe("openShell end-to-end against a mock signaling server", () => {
       const echoed = Buffer.concat(received);
       expect(echoed.toString("utf8")).toContain("hello pish");
       expect(shellBytes.toString("utf8")).toContain("hello pish");
+      expect(shellBytes.toString("utf8")).not.toContain("stty -echo");
     } finally {
       await session.close().catch(() => {});
     }

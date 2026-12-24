@@ -20,7 +20,7 @@ export interface IceConfig {
 
 const RE_ROW = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
 const RE_LINK =
-  /<a\b[^>]*href=["']\/devices\/([A-Za-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a>/i;
+  /<a\b[^>]*href=["']\/devices\/([A-Za-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a\s*>/i;
 const RE_DEVICE_LINK =
   /href=["']\/devices\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}["']/;
 const RE_VERSION = /\b\d+\.\d+\.\d+\b/;

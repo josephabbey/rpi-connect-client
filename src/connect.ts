@@ -467,7 +467,9 @@ export class ConnectClient {
     signal?: AbortSignal,
   ): Promise<string> {
     const id = encodeURIComponent(deviceId);
-    const url = `${this.baseUrl}/devices/${id}/connections`;
+    // Signalling is namespaced per channel on the Connect server; the remote
+    // shell page posts its WebRTC offer to the "shell" channel.
+    const url = `${this.baseUrl}/devices/${id}/shell/connections`;
     let response: Response;
     try {
       response = await this.request(url, {
@@ -656,6 +658,22 @@ export class ConnectClient {
           `Raspberry Pi Connect reported an error while connecting: ${record.error.trim()}`,
         );
       }
+    }
+  }
+
+  async checkDeviceAlive(deviceId: string): Promise<boolean> {
+    const id = encodeURIComponent(deviceId);
+    // The Connect shell page keeps the session alive by polling the device's
+    // JSON endpoint and expects HTTP 204 while the device is still connected.
+    try {
+      const response = await this.request(`${this.baseUrl}/devices/${id}.json`, {
+        headers: { Accept: "application/json" },
+        timeoutMs: 10_000,
+      });
+      void response.body?.cancel().catch(() => {});
+      return response.status === 204;
+    } catch {
+      return true;
     }
   }
 

@@ -3,6 +3,12 @@ import { RTCPeerConnection } from "werift";
 import type { ConnectClient } from "./connect.ts";
 import { errorMessage, PishError } from "./errors.ts";
 import type { Device, IceConfig } from "./html.ts";
+import {
+  collectMotdCommand,
+  createMotdMarker,
+  echoOffCommand,
+  restoreEchoCommand,
+} from "./motd.ts";
 
 export interface OpenShellOptions {
   client: ConnectClient;
@@ -194,13 +200,22 @@ export async function openShell(
       shellOpen = true;
       resolveShellOpen();
     };
+
+    // While the MOTD prelude is running, shell output is intercepted instead
+    // of being forwarded (or buffered for the terminal).
+    let preludeSink: ((data: Buffer) => void) | null = null;
+    const dispatchData = (data: Buffer): void => {
+      if (preludeSink) preludeSink(data);
+      else emitData(data);
+    };
+
     shell.onmessage = (event: { data: unknown }) => {
       const converted = toBuffer(event.data);
       if (converted === null) return;
       if (converted instanceof Promise) {
-        void converted.then(emitData).catch(() => {});
+        void converted.then(dispatchData).catch(() => {});
       } else {
-        emitData(converted);
+        dispatchData(converted);
       }
     };
     shell.onclose = () => {
@@ -323,17 +338,96 @@ export async function openShell(
       throw new PishError(`Connection closed: ${closedReason}`);
     }
 
-    // Keep the NAT / relay path alive on quiet sessions, like the other
-    // tested Connect clients do.
-    keepaliveTimer = setInterval(() => {
-      if (shell.readyState === "open") {
-        try {
-          shell.send(Buffer.from([0]));
-        } catch {
-          // A dead channel is reported through onclose/connection state.
+    // The Connect daemon launches the login shell without PAM, so the MOTD
+    // that ssh would print is missing. Fetch it over the shell before showing
+    // anything to the user, temporarily disabling terminal echo so the
+    // commands used to read it stay hidden.
+    if (shell.readyState === "open") {
+      bufferedData = [];
+      const marker = createMotdMarker();
+      const markerBytes = Buffer.from(marker, "utf8");
+      await new Promise<void>((resolve) => {
+        let phase: "ready" | "collect" = "ready";
+        let accumulated = Buffer.alloc(0);
+        let settled = false;
+        const finishPrelude = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          preludeSink = null;
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          // Restore echo and let the shell paint a fresh prompt.
+          if (shell.readyState === "open") {
+            try {
+              shell.send(restoreEchoCommand());
+            } catch {
+              // The shell is closing; onclose/connection state handles it.
+            }
+          }
+          finishPrelude();
+        }, 5_000);
+        void closed.then(() => finishPrelude());
+        if (signal?.aborted) {
+          finishPrelude();
+          return;
         }
-      }
-    }, 45_000);
+        preludeSink = (data: Buffer): void => {
+          if (settled) return;
+          accumulated = Buffer.concat([accumulated, data]);
+          const markerIndex = accumulated.indexOf(markerBytes);
+          if (markerIndex === -1) return;
+          if (phase === "ready") {
+            phase = "collect";
+            accumulated = Buffer.alloc(0);
+            try {
+              shell.send(collectMotdCommand(marker));
+            } catch {
+              finishPrelude();
+            }
+            return;
+          }
+          // The collect command prints a newline, then the marker, then
+          // immediately lets the shell print its final prompt.
+          let banner = accumulated.subarray(0, markerIndex);
+          if (banner.length > 0 && banner[banner.length - 1] === 0x0a) {
+            banner = banner.subarray(0, banner.length - 1);
+          }
+          const remainder = accumulated.subarray(
+            markerIndex + markerBytes.length,
+          );
+          preludeSink = null;
+          settled = true;
+          clearTimeout(timer);
+          if (banner.length > 0) emitData(Buffer.from(banner));
+          if (remainder.length > 0) emitData(Buffer.from(remainder));
+          resolve();
+        };
+        try {
+          shell.send(echoOffCommand(marker));
+        } catch {
+          finishPrelude();
+        }
+      });
+    }
+    if (finished) {
+      throw new PishError(`Connection closed: ${closedReason}`);
+    }
+
+    // Keep the NAT / relay path alive on quiet sessions using the same
+    // keepalive endpoint as the Raspberry Pi Connect web shell. (Sending data
+    // on the shell channel itself would inject bytes into the remote terminal.)
+    keepaliveTimer = setInterval(() => {
+      if (finished) return;
+      void client
+        .checkDeviceAlive(device.id)
+        .then((alive) => {
+          if (!alive) finish("Connection closed.");
+        })
+        .catch(() => {});
+    }, 60_000);
     if (typeof keepaliveTimer === "object" && "unref" in keepaliveTimer) {
       keepaliveTimer.unref();
     }
