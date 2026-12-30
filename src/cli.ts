@@ -20,7 +20,7 @@ import type { RtcSession } from "./rtc.ts";
 import { openShell } from "./rtc.ts";
 import { runTerminal } from "./terminal.ts";
 
-export const VERSION = "0.1.0";
+export const VERSION = "1.0.0";
 
 export const USAGE = `pish ${VERSION} — Raspberry Pi Connect remote shell
 

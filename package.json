@@ -1,15 +1,47 @@
 {
   "name": "pish",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Terminal client for the Raspberry Pi Connect remote shell",
   "type": "module",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/josephabbey/rpi-connect-client.git"
+  },
+  "homepage": "https://github.com/josephabbey/rpi-connect-client#readme",
+  "bugs": {
+    "url": "https://github.com/josephabbey/rpi-connect-client/issues"
+  },
+  "keywords": [
+    "raspberry-pi",
+    "rpi-connect",
+    "remote-shell",
+    "webrtc",
+    "cli"
+  ],
   "bin": {
-    "pish": "./src/cli.ts"
+    "pish": "./bin/pish.mjs"
+  },
+  "files": [
+    "bin/pish.mjs",
+    "scripts/postinstall.mjs",
+    "README.md"
+  ],
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=18"
   },
   "scripts": {
     "start": "bun run src/cli.ts",
     "dev": "bun run src/cli.ts",
+    "build": "bun build --compile --minify src/cli.ts --outfile dist/pish",
+    "postinstall": "node scripts/postinstall.mjs",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

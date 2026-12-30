@@ -1,0 +1,21 @@
+pkgbase = pish-bin
+	pkgdesc = Terminal client for the Raspberry Pi Connect remote shell
+	pkgver = __VERSION__
+	pkgrel = 1
+	url = https://github.com/josephabbey/rpi-connect-client
+	arch = x86_64
+	arch = aarch64
+	license = custom
+	depends = glibc
+	optdepends = chromium: browser for Raspberry Pi ID sign-in
+	optdepends = google-chrome: alternative browser for Raspberry Pi ID sign-in
+	provides = pish
+	conflicts = pish
+	options = !strip
+	options = !debug
+	source_x86_64 = pish-bin-__VERSION__-x86_64.tar.gz::https://github.com/josephabbey/rpi-connect-client/releases/download/v__VERSION__/pish-linux-x64.tar.gz
+	sha256sums_x86_64 = __SHA256_X64__
+	source_aarch64 = pish-bin-__VERSION__-aarch64.tar.gz::https://github.com/josephabbey/rpi-connect-client/releases/download/v__VERSION__/pish-linux-arm64.tar.gz
+	sha256sums_aarch64 = __SHA256_ARM64__
+
+pkgname = pish-bin

@@ -1,0 +1,405 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve and validate version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$TAG'. Expected format like v0.1.0." >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          CLI_VERSION="$(grep -oE 'export const VERSION = "[^"]+"' src/cli.ts | sed -E 's/.*"([^"]+)"/\1/')"
+          if [[ "$PKG_VERSION" != "$VERSION" ]]; then
+            echo "::error::package.json version ($PKG_VERSION) does not match tag ($VERSION)." >&2
+            exit 1
+          fi
+          if [[ "$CLI_VERSION" != "$VERSION" ]]; then
+            echo "::error::src/cli.ts VERSION ($CLI_VERSION) does not match tag ($VERSION)." >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Run tests
+        run: bun test
+
+      - name: Validate packaging scripts
+        run: |
+          node --check bin/pish.mjs
+          node --check scripts/postinstall.mjs
+          sh -n scripts/install.sh
+          bash -n packaging/build-deb.sh
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: x64
+            bun_target: bun-linux-x64
+            deb_arch: amd64
+          - os: linux
+            arch: arm64
+            bun_target: bun-linux-arm64
+            deb_arch: arm64
+          - os: darwin
+            arch: x64
+            bun_target: bun-darwin-x64
+            deb_arch: ""
+          - os: darwin
+            arch: arm64
+            bun_target: bun-darwin-arm64
+            deb_arch: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build standalone executable (${{ matrix.os }}-${{ matrix.arch }})
+        run: |
+          mkdir -p dist/bin dist/assets
+          bun build --compile --minify --target="${{ matrix.bun_target }}" src/cli.ts --outfile dist/bin/pish
+          chmod 0755 dist/bin/pish
+
+      - name: Smoke-test native Linux x64 binary
+        if: matrix.os == 'linux' && matrix.arch == 'x64'
+        run: |
+          VERSION="$(./dist/bin/pish --version)"
+          echo "Built: $VERSION"
+          ./dist/bin/pish --help >/dev/null
+
+      - name: Package tarball
+        run: |
+          tar -C dist/bin -czf "dist/assets/pish-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" pish
+
+      - name: Build Debian package
+        if: matrix.deb_arch != ''
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          bash packaging/build-deb.sh "$VERSION" "$DEB_ARCH" dist/bin/pish "dist/assets/pish_${VERSION}_${DEB_ARCH}.deb"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/assets/*
+          if-no-files-found: error
+
+  release:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: assets-*
+          merge-multiple: true
+
+      - name: Stage installer script and generate SHA256SUMS
+        run: |
+          cp scripts/install.sh dist/install.sh
+          chmod 0755 dist/install.sh
+          (cd dist && sha256sum pish-*.tar.gz pish_*.deb install.sh > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload SHA256SUMS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes dist/*
+          fi
+
+  publish-npm:
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "::warning::NPM_TOKEN secret is not set; skipping npm publish."
+            echo "### npm" >> "$GITHUB_STEP_SUMMARY"
+            echo "Skipped: \`NPM_TOKEN\` secret is not configured." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          npm publish --access public
+          echo "### npm" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published \`$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")\`." >> "$GITHUB_STEP_SUMMARY"
+
+  publish-apt:
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-apt
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Download Debian packages
+        uses: actions/download-artifact@v4
+        with:
+          path: debs
+          pattern: assets-linux-*
+          merge-multiple: true
+
+      - name: Install apt-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils
+
+      - name: Checkout or initialize gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git clone --branch gh-pages --single-branch "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" apt-repo
+          else
+            mkdir -p apt-repo
+            cd apt-repo
+            git init -b gh-pages
+            git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          fi
+
+      - name: Update APT repository metadata
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          cd apt-repo
+          touch .nojekyll
+          mkdir -p pool/main/p/pish
+          cp ../debs/*.deb pool/main/p/pish/
+
+          for arch in amd64 arm64; do
+            dir="dists/stable/main/binary-${arch}"
+            mkdir -p "$dir"
+            apt-ftparchive --arch "$arch" packages pool/main > "${dir}/Packages"
+            gzip -9c "${dir}/Packages" > "${dir}/Packages.gz"
+          done
+
+          tmp_release="$(mktemp)"
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="pish" \
+            -o APT::FTPArchive::Release::Label="pish" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            -o APT::FTPArchive::Release::Description="APT repository for pish (Raspberry Pi Connect remote shell client)" \
+            release dists/stable > "$tmp_release"
+          mv "$tmp_release" dists/stable/Release
+
+          rm -f dists/stable/Release.gpg dists/stable/InRelease gpg.key
+          if [[ -n "${APT_GPG_PRIVATE_KEY:-}" ]]; then
+            printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+            KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ { print $5; exit }')"
+            if [[ -z "$KEY_ID" ]]; then
+              echo "::error::Failed to read GPG key ID from APT_GPG_PRIVATE_KEY." >&2
+              exit 1
+            fi
+            gpg --armor --export "$KEY_ID" > gpg.key
+            PASSPHRASE_ARGS=()
+            if [[ -n "${APT_GPG_PASSPHRASE:-}" ]]; then
+              PASSPHRASE_ARGS=(--pinentry-mode loopback --passphrase "$APT_GPG_PASSPHRASE")
+            fi
+            gpg --batch --yes "${PASSPHRASE_ARGS[@]}" -abs -u "$KEY_ID" -o dists/stable/Release.gpg dists/stable/Release
+            gpg --batch --yes "${PASSPHRASE_ARGS[@]}" --clearsign -u "$KEY_ID" -o dists/stable/InRelease dists/stable/Release
+            echo "### APT" >> "$GITHUB_STEP_SUMMARY"
+            echo "Updated signed APT repository on \`gh-pages\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::APT_GPG_PRIVATE_KEY secret is not set; APT repository was published unsigned."
+            echo "### APT" >> "$GITHUB_STEP_SUMMARY"
+            echo "Updated **unsigned** APT repository on \`gh-pages\`. Add \`APT_GPG_PRIVATE_KEY\` to enable GPG signing." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Commit and push gh-pages
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          cd apt-repo
+          git add -A
+          if git diff --cached --quiet; then
+            echo "APT repository is already up to date."
+            exit 0
+          fi
+          git commit -m "Release ${TAG} to APT repository"
+          git push origin gh-pages
+
+  publish-aur:
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - name: Download SHA256SUMS
+        uses: actions/download-artifact@v4
+        with:
+          name: release-checksums
+          path: dist
+
+      - name: Render PKGBUILD and .SRCINFO
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          SHA_X64="$(awk '$2 == "pish-linux-x64.tar.gz" || $2 == "*pish-linux-x64.tar.gz" { print $1; exit }' dist/SHA256SUMS)"
+          SHA_ARM64="$(awk '$2 == "pish-linux-arm64.tar.gz" || $2 == "*pish-linux-arm64.tar.gz" { print $1; exit }' dist/SHA256SUMS)"
+          if [[ -z "$SHA_X64" || -z "$SHA_ARM64" ]]; then
+            echo "::error::Missing Linux SHA-256 checksums in dist/SHA256SUMS." >&2
+            exit 1
+          fi
+          mkdir -p dist/aur
+          sed \
+            -e "s/__VERSION__/${VERSION}/g" \
+            -e "s/__SHA256_X64__/${SHA_X64}/g" \
+            -e "s/__SHA256_ARM64__/${SHA_ARM64}/g" \
+            packaging/aur/PKGBUILD.in > dist/aur/PKGBUILD
+          sed \
+            -e "s/__VERSION__/${VERSION}/g" \
+            -e "s/__SHA256_X64__/${SHA_X64}/g" \
+            -e "s/__SHA256_ARM64__/${SHA_ARM64}/g" \
+            packaging/aur/SRCINFO.in > dist/aur/.SRCINFO
+          if grep -qE '__[A-Z0-9_]+__' dist/aur/PKGBUILD dist/aur/.SRCINFO; then
+            echo "::error::Unreplaced template placeholder found in rendered AUR files." >&2
+            exit 1
+          fi
+
+      - name: Upload AUR files artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aur-package
+          path: |
+            dist/aur/PKGBUILD
+            dist/aur/.SRCINFO
+          if-no-files-found: error
+
+      - name: Push to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+          AUR_PACKAGE_NAME: ${{ secrets.AUR_PACKAGE_NAME }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          if [[ -z "${AUR_SSH_PRIVATE_KEY:-}" ]]; then
+            echo "::warning::AUR_SSH_PRIVATE_KEY secret is not set; skipping AUR push (rendered PKGBUILD and .SRCINFO were uploaded as an artifact)."
+            echo "### AUR" >> "$GITHUB_STEP_SUMMARY"
+            echo "Skipped push: \`AUR_SSH_PRIVATE_KEY\` secret is not configured. Rendered \`PKGBUILD\` and \`.SRCINFO\` uploaded as \`aur-package\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          PKG_NAME="${AUR_PACKAGE_NAME:-pish-bin}"
+          GIT_NAME="${AUR_USERNAME:-github-actions[bot]}"
+          GIT_EMAIL="${AUR_EMAIL:-github-actions[bot]@users.noreply.github.com}"
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/id_aur
+          chmod 600 ~/.ssh/id_aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+
+          export GIT_SSH_COMMAND="ssh -i ${HOME}/.ssh/id_aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git config --global user.name "$GIT_NAME"
+          git config --global user.email "$GIT_EMAIL"
+
+          git clone "ssh://aur@aur.archlinux.org/${PKG_NAME}.git" aur-repo
+          cp dist/aur/PKGBUILD dist/aur/.SRCINFO aur-repo/
+          cd aur-repo
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package is already up to date."
+            exit 0
+          fi
+          git commit -m "Update ${PKG_NAME} to ${TAG#v}"
+          git push origin master
+          echo "### AUR" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published \`${PKG_NAME}\` ${TAG#v} to AUR." >> "$GITHUB_STEP_SUMMARY"
