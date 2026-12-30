@@ -130,7 +130,7 @@ bun run build     # Compile standalone executable to dist/pish
 
 ### Releasing
 
-Tagging a commit with `vX.Y.Z` (matching `package.json` and `src/cli.ts`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds standalone executables, publishes GitHub Releases (including `SHA256SUMS`, `.deb` packages, and `install.sh`), updates the `gh-pages` APT repository, and publishes to npm and AUR.
+Tagging a commit with `vX.Y.Z` (matching `package.json` and `src/cli.ts`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds standalone executables, publishes GitHub Releases (including `SHA256SUMS`, `.deb` packages, and `install.sh`), and deploys the APT repository via GitHub Pages artifacts. The `publish-npm` and `publish-aur` jobs are currently disabled with `if: false` and can be re-enabled when ready.
 
 Optional repository secrets for automated publishing:
 
