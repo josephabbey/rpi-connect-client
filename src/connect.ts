@@ -5,6 +5,7 @@ import {
   errorMessage,
   isAbortLike,
   PishError,
+  ReauthRequiredError,
   SessionExpiredError,
 } from "./errors.ts";
 import type { Device, IceConfig } from "./html.ts";
@@ -13,6 +14,7 @@ import {
   extractIceConfig,
   isCloudflareChallenge,
   isIceConfig,
+  isReauthPage,
   isSignInPage,
   parseDevicesPage,
 } from "./html.ts";
@@ -321,10 +323,12 @@ export class ConnectClient {
       } catch {
         return current;
       }
+      if (next.hostname === "id.raspberrypi.com") {
+        throw new ReauthRequiredError(`redirected to ${next.hostname}`);
+      }
       if (
-        next.hostname === "id.raspberrypi.com" ||
-        (next.hostname.endsWith("raspberrypi.com") &&
-          next.pathname === "/sign-in")
+        next.hostname.endsWith("raspberrypi.com") &&
+        next.pathname === "/sign-in"
       ) {
         throw new SessionExpiredError(`redirected to ${next.pathname}`);
       }
@@ -332,6 +336,21 @@ export class ConnectClient {
       currentUrl = next.toString();
     }
     return current;
+  }
+
+  /**
+   * Read-only probe for whether opening a device's remote shell page currently
+   * requires Raspberry Pi ID re-authentication.
+   */
+  async checkShellReauthRequired(
+    deviceId: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const id = encodeURIComponent(deviceId);
+    const shellUrl = `${this.baseUrl}/devices/${id}/remote-shell-session`;
+    const devicesUrl = `${this.baseUrl}/devices`;
+    const html = await this.fetchHtmlPage(shellUrl, devicesUrl, signal);
+    return isReauthPage(html);
   }
 
   async getShellSession(
@@ -348,51 +367,51 @@ export class ConnectClient {
 
     // Connect sometimes asks for a recent re-authentication before granting a
     // remote shell session. The page carries a form posting to /auth/raspberry_pi.
-    if (
-      !ice &&
-      (/\baction\s*=\s*["']\/auth\/raspberry_pi["']/i.test(html) ||
-        /\bname\s*=\s*["']reauth["']/i.test(html))
-    ) {
+    if (!ice && isReauthPage(html)) {
       const token = csrf || extractCsrf(html);
-      if (token) {
-        const form = new URLSearchParams({
-          authenticity_token: token,
-          origin: `/devices/${id}/remote-shell-session`,
-        });
-        const postUrl = `${this.baseUrl}/auth/raspberry_pi`;
-        let response = await this.request(postUrl, {
-          method: "POST",
-          headers: {
-            Accept: HTML_ACCEPT,
-            "Content-Type": "application/x-www-form-urlencoded",
-            Origin: this.baseUrl,
-            Referer: shellUrl,
-          },
-          body: form.toString(),
-          signal,
-        });
-        response = await this.followGetRedirects(
-          response,
-          postUrl,
-          { Accept: HTML_ACCEPT, Referer: shellUrl },
-          signal,
-        );
-        if (response.status === 401 || isRedirectStatus(response.status)) {
-          throw new SessionExpiredError(`HTTP ${response.status}`);
-        }
-        if (response.status === 403) await this.authFailure(response);
-        if (response.status === 200) {
-          html = await response.text();
-          if (isSignInPage(html)) throw new SessionExpiredError();
-          csrf = extractCsrf(html) || csrf;
-          ice = extractIceConfig(html);
-        }
-        if (!ice) {
-          // Re-check the shell page in case the POST only refreshed the session.
-          html = await this.fetchHtmlPage(shellUrl, devicesUrl, signal);
-          csrf = extractCsrf(html) || csrf;
-          ice = extractIceConfig(html);
-        }
+      if (!token) {
+        throw new ReauthRequiredError();
+      }
+      const form = new URLSearchParams({
+        authenticity_token: token,
+        origin: `/devices/${id}/remote-shell-session`,
+      });
+      const postUrl = `${this.baseUrl}/auth/raspberry_pi`;
+      let response = await this.request(postUrl, {
+        method: "POST",
+        headers: {
+          Accept: HTML_ACCEPT,
+          "Content-Type": "application/x-www-form-urlencoded",
+          Origin: this.baseUrl,
+          Referer: shellUrl,
+        },
+        body: form.toString(),
+        signal,
+      });
+      response = await this.followGetRedirects(
+        response,
+        postUrl,
+        { Accept: HTML_ACCEPT, Referer: shellUrl },
+        signal,
+      );
+      if (response.status === 401 || isRedirectStatus(response.status)) {
+        throw new SessionExpiredError(`HTTP ${response.status}`);
+      }
+      if (response.status === 403) await this.authFailure(response);
+      if (response.status === 200) {
+        html = await response.text();
+        if (isSignInPage(html)) throw new SessionExpiredError();
+        csrf = extractCsrf(html) || csrf;
+        ice = extractIceConfig(html);
+      }
+      if (!ice) {
+        // Re-check the shell page in case the POST only refreshed the session.
+        html = await this.fetchHtmlPage(shellUrl, devicesUrl, signal);
+        csrf = extractCsrf(html) || csrf;
+        ice = extractIceConfig(html);
+      }
+      if (!ice && isReauthPage(html)) {
+        throw new ReauthRequiredError();
       }
     }
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { parseDevicesPage } from "../src/html.ts";
+import { isReauthPage, isSignInPage, parseDevicesPage } from "../src/html.ts";
 
 const fixtureHtml = readFileSync(
   new URL("./devices_page.html", import.meta.url),
@@ -40,5 +40,37 @@ describe("HTML Parser", () => {
       "<html><body><main><p>You have no devices yet.</p></main></body></html>";
     const devices = parseDevicesPage(html);
     expect(devices).toEqual([]);
+  });
+
+  test("distinguishes re-authentication page from sign-in page", () => {
+    const reauthHtml = `<!doctype html>
+<html>
+<head><title>Reauthenticating with Raspberry Pi ID – Raspberry Pi Connect</title></head>
+<body>
+  <form name="reauth" data-turbo="false" class="button_to" method="post" action="/auth/raspberry_pi">
+    <button class="button button--primary block mx-auto" type="submit">Continue</button>
+    <input type="hidden" name="authenticity_token" value="tok" />
+    <input type="hidden" name="origin" value="/devices/abc/remote-shell-session" />
+  </form>
+</body>
+</html>`;
+    const signInHtml = `<!doctype html>
+<html>
+<head><title>Sign in with your Raspberry Pi ID – Raspberry Pi Connect</title></head>
+<body>
+  <form method="post" action="/auth/raspberry_pi">
+    <button class="button button--primary" type="submit">Sign in</button>
+  </form>
+</body>
+</html>`;
+
+    expect(isReauthPage(reauthHtml)).toBe(true);
+    expect(isSignInPage(reauthHtml)).toBe(false);
+
+    expect(isReauthPage(signInHtml)).toBe(false);
+    expect(isSignInPage(signInHtml)).toBe(true);
+
+    expect(isReauthPage(fixtureHtml)).toBe(false);
+    expect(isSignInPage(fixtureHtml)).toBe(false);
   });
 });

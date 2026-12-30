@@ -7,13 +7,26 @@ export class PishError extends Error {
 }
 
 export class SessionExpiredError extends PishError {
+  constructor(detail?: string, message?: string) {
+    super(
+      message ??
+        "Your Raspberry Pi Connect session has expired or is no longer valid." +
+          (detail ? ` (${detail})` : "") +
+          '\nRun "pish signin" to sign in again.',
+    );
+    this.name = "SessionExpiredError";
+  }
+}
+
+export class ReauthRequiredError extends SessionExpiredError {
   constructor(detail?: string) {
     super(
-      "Your Raspberry Pi Connect session has expired or is no longer valid." +
+      detail,
+      "Raspberry Pi Connect requires re-authentication with your Raspberry Pi ID to open a remote shell." +
         (detail ? ` (${detail})` : "") +
         '\nRun "pish signin" to sign in again.',
     );
-    this.name = "SessionExpiredError";
+    this.name = "ReauthRequiredError";
   }
 }
 

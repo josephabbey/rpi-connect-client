@@ -155,7 +155,15 @@ export function extractIceConfig(htmlBody: string): IceConfig | null {
   }
 }
 
+export function isReauthPage(htmlBody: string): boolean {
+  return (
+    /<title>\s*Reauthenticating with Raspberry Pi ID/i.test(htmlBody) ||
+    /<form\b[^>]*\bname\s*=\s*["']reauth["']/i.test(htmlBody)
+  );
+}
+
 export function isSignInPage(htmlBody: string): boolean {
+  if (isReauthPage(htmlBody)) return false;
   return (
     /<title>\s*Sign in with your Raspberry Pi ID/i.test(htmlBody) ||
     /data-controller\s*=\s*["']id["']/i.test(htmlBody) ||

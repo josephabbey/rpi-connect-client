@@ -55,9 +55,12 @@ function writeErr(text: string): void {
  * session in the persistent browser profile. Returns the refreshed session
  * or null when a manual sign-in is needed.
  */
-async function tryAutoRefresh(): Promise<Session | null> {
+async function tryAutoRefresh(
+  options: { targetPath?: string } = {},
+): Promise<Session | null> {
   try {
     return await autoRefreshSession({
+      targetPath: options.targetPath,
       onStatus: (message) => writeErr(`${message}\n`),
     });
   } catch {
@@ -348,13 +351,38 @@ async function commandConnect(args: string[]): Promise<number> {
   let rtcSession: RtcSession | null = null;
   writeErr(`Connecting to ${target.name || target.id}...\n`);
   try {
-    rtcSession = await openShell({
-      client,
-      device: target,
-      relayOnly,
-      signal: controller.signal,
-      log: (message) => writeErr(`${message}\n`),
-    });
+    try {
+      rtcSession = await openShell({
+        client,
+        device: target,
+        relayOnly,
+        signal: controller.signal,
+        log: (message) => writeErr(`${message}\n`),
+      });
+    } catch (error) {
+      if (
+        !(error instanceof SessionExpiredError) ||
+        interrupted ||
+        controller.signal.aborted
+      ) {
+        throw error;
+      }
+      // Opening the shell can require a fresh Raspberry Pi ID re-authentication
+      // even when /devices still accepts the session cookie.
+      const refreshed = await tryAutoRefresh({
+        targetPath: `/devices/${encodeURIComponent(target.id)}/remote-shell-session`,
+      });
+      if (!refreshed) throw error;
+      client = new ConnectClient({ cookies: refreshed.cookies });
+      persistCookies = (): void => persistClientCookies(client);
+      rtcSession = await openShell({
+        client,
+        device: target,
+        relayOnly,
+        signal: controller.signal,
+        log: (message) => writeErr(`${message}\n`),
+      });
+    }
     process.off("SIGINT", onSigint);
     persistCookies();
 

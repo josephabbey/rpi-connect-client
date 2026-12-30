@@ -1,18 +1,23 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, Cookie } from "playwright-core";
+import type { BrowserContext, Cookie, Page } from "playwright-core";
 import { chromium } from "playwright-core";
 import type { Session, StoredCookie } from "./config.ts";
 import {
   loadSession,
-  sessionPath,
   connectBaseUrl,
   ensureProfileDir,
   saveSession,
 } from "./config.ts";
 import { ConnectClient } from "./connect.ts";
 import { CancelledError, errorMessage, PishError } from "./errors.ts";
+import {
+  extractIceConfig,
+  isCloudflareChallenge,
+  isReauthPage,
+  isSignInPage,
+} from "./html.ts";
 
 export interface SignInOptions {
   browserPath?: string;
@@ -178,6 +183,58 @@ export interface AutoRefreshOptions {
   browserPath?: string;
   onStatus?: (message: string) => void;
   timeoutMs?: number;
+  /** Optional same-origin Connect path (e.g. a device remote-shell-session) to re-authenticate for. */
+  targetPath?: string;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function resolveTargetUrl(baseUrl: string, targetPath?: string): URL | null {
+  if (!targetPath) return null;
+  try {
+    const resolved = new URL(targetPath, baseUrl);
+    if (resolved.origin !== new URL(baseUrl).origin) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+async function isTargetShellReady(page: Page, targetUrl: URL): Promise<boolean> {
+  try {
+    const current = new URL(page.url());
+    if (
+      current.hostname !== targetUrl.hostname ||
+      current.pathname !== targetUrl.pathname
+    ) {
+      return false;
+    }
+    const html = await page.content();
+    return (
+      !isCloudflareChallenge(html) &&
+      !isSignInPage(html) &&
+      !isReauthPage(html) &&
+      extractIceConfig(html) !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function clickAuthButton(page: Page, selector: string): Promise<boolean> {
+  try {
+    const button = page.locator(selector).first();
+    if ((await button.count()) > 0) {
+      // click() can reject if the page navigates under it; ignore that.
+      await button.click({ timeout: 5_000 }).catch(() => {});
+      return true;
+    }
+  } catch {
+    // Keep polling; the page may still be loading or navigating.
+  }
+  return false;
 }
 
 /**
@@ -186,6 +243,11 @@ export interface AutoRefreshOptions {
  * round-trip as clicking "Sign in with Raspberry Pi ID" in a browser window,
  * but headlessly: if the ID session is still valid, Connect issues a fresh
  * _connect_session cookie without any user interaction.
+ *
+ * When `targetPath` is provided (such as a device's remote-shell-session URL),
+ * the browser visits that page directly so Connect's re-authentication flow
+ * runs and completes with fresh shell access instead of returning an older
+ * cookie that only works for /devices.
  *
  * Returns the new session, or null when the ID session itself has expired
  * (or no browser/profile is available) so the caller can fall back to the
@@ -196,6 +258,8 @@ export async function autoRefreshSession(
 ): Promise<Session | null> {
   const baseUrl = connectBaseUrl();
   const connectHost = new URL(baseUrl).hostname;
+  const targetUrl = resolveTargetUrl(baseUrl, options.targetPath);
+  const startUrl = targetUrl ? targetUrl.toString() : `${baseUrl}/sign-in`;
   const profile = ensureProfileDir();
 
   // No browser profile yet means no Raspberry Pi ID session to reuse.
@@ -238,7 +302,7 @@ export async function autoRefreshSession(
   try {
     const page = context.pages()[0] ?? (await context.newPage());
     try {
-      await page.goto(`${baseUrl}/sign-in`, {
+      await page.goto(startUrl, {
         waitUntil: "domcontentloaded",
         timeout: 30_000,
       });
@@ -249,7 +313,10 @@ export async function autoRefreshSession(
     status("Refreshing session using your Raspberry Pi ID session...");
 
     const client = new ConnectClient({ baseUrl, cookies: [] });
-    let clicked = false;
+    let clickedSignIn = false;
+    let clickedReauth = false;
+    let navigatedToTarget = false;
+    let reauthSeenAt: number | null = null;
 
     while (Date.now() < deadline && !closed) {
       let browserCookies: Cookie[];
@@ -259,58 +326,107 @@ export async function autoRefreshSession(
         return null;
       }
 
-      // If the browser already carries a valid Connect session (for example
-      // because /sign-in redirected to /devices), reuse it.
       const connectCookies = browserCookies
         .filter((cookie) => cookieCoversConnect(cookie.domain, connectHost))
         .map(toStoredCookie);
 
-      if (connectCookies.length > 0) {
-        client.setCookies(connectCookies);
-        try {
-          if (await client.checkAuthenticated()) {
-            const session: Session = {
-              version: 1,
-              savedAt: new Date().toISOString(),
-              cookies: client.getCookies(),
-            };
-            saveSession(session);
-            return session;
-          }
-        } catch {
-          // Keep waiting for the redirect / cookie to settle.
-        }
+      let current: URL | null = null;
+      try {
+        current = new URL(page.url());
+      } catch {
+        // Ignore transient/invalid URLs.
       }
 
       // A redirect to the ID sign-in page means the ID session has expired
       // too, so a manual sign-in is required. Stop early instead of waiting
       // for the timeout.
-      try {
-        const current = new URL(page.url());
-        if (
-          current.hostname === "id.raspberrypi.com" &&
-          current.pathname.startsWith("/sign-in")
-        ) {
-          return null;
-        }
-      } catch {
-        // Ignore transient/invalid URLs.
+      if (
+        current &&
+        current.hostname === "id.raspberrypi.com" &&
+        current.pathname.startsWith("/sign-in")
+      ) {
+        return null;
       }
 
-      if (!clicked) {
-        // The Connect sign-in page submits /auth/raspberry_pi via its primary
-        // button. Trigger it so the browser performs the OAuth redirects.
-        try {
-          const button = page
-            .locator('form[action="/auth/raspberry_pi"] button.button--primary')
-            .first();
-          if ((await button.count()) > 0) {
-            clicked = true;
-            // click() can reject if the page navigates under it; ignore that.
-            await button.click({ timeout: 5_000 }).catch(() => {});
+      if (targetUrl) {
+        if (current && current.hostname === connectHost) {
+          if (current.pathname === targetUrl.pathname) {
+            if (
+              connectCookies.length > 0 &&
+              (await isTargetShellReady(page, targetUrl))
+            ) {
+              client.setCookies(connectCookies);
+              const session: Session = {
+                version: 1,
+                savedAt: new Date().toISOString(),
+                cookies: client.getCookies(),
+              };
+              saveSession(session);
+              return session;
+            }
+            // The reauth page auto-submits via inline JS. Wait briefly before
+            // clicking manually so we don't race an in-flight submission.
+            try {
+              if (isReauthPage(await page.content())) {
+                reauthSeenAt ??= Date.now();
+                if (!clickedReauth && Date.now() - reauthSeenAt >= 1_500) {
+                  clickedReauth = await clickAuthButton(
+                    page,
+                    'form[name="reauth"] button[type="submit"], form[action="/auth/raspberry_pi"] button.button--primary',
+                  );
+                }
+              }
+            } catch {
+              // Page may be navigating.
+            }
+          } else if (current.pathname.startsWith("/sign-in")) {
+            if (!clickedSignIn) {
+              clickedSignIn = await clickAuthButton(
+                page,
+                'form[action="/auth/raspberry_pi"] button.button--primary',
+              );
+            }
+          } else if (
+            clickedSignIn &&
+            !navigatedToTarget &&
+            current.pathname === "/devices"
+          ) {
+            navigatedToTarget = true;
+            await page
+              .goto(targetUrl.toString(), {
+                waitUntil: "domcontentloaded",
+                timeout: 30_000,
+              })
+              .catch(() => {});
           }
-        } catch {
-          // Keep polling; the page may still be loading.
+        }
+      } else {
+        // If the browser already carries a valid Connect session (for example
+        // because /sign-in redirected to /devices), reuse it.
+        if (connectCookies.length > 0) {
+          client.setCookies(connectCookies);
+          try {
+            if (await client.checkAuthenticated()) {
+              const session: Session = {
+                version: 1,
+                savedAt: new Date().toISOString(),
+                cookies: client.getCookies(),
+              };
+              saveSession(session);
+              return session;
+            }
+          } catch {
+            // Keep waiting for the redirect / cookie to settle.
+          }
+        }
+
+        if (!clickedSignIn) {
+          // The Connect sign-in page submits /auth/raspberry_pi via its primary
+          // button. Trigger it so the browser performs the OAuth redirects.
+          clickedSignIn = await clickAuthButton(
+            page,
+            'form[action="/auth/raspberry_pi"] button.button--primary',
+          );
         }
       }
 
@@ -331,9 +447,12 @@ export async function autoRefreshSession(
 
 export async function signIn(options: SignInOptions = {}): Promise<Session> {
   const baseUrl = connectBaseUrl();
+  let targetPath: string | undefined;
 
   // Reuse an already-valid session instead of opening a browser every time.
   // This avoids re-running the manual Turnstile / 2FA flow on every command.
+  // Also probe a shell-enabled device (if any) so we don't treat a session
+  // that requires Raspberry Pi ID re-authentication as ready for shell use.
   if (!options.force) {
     let saved: Session | null = null;
     try {
@@ -344,26 +463,41 @@ export async function signIn(options: SignInOptions = {}): Promise<Session> {
     if (saved) {
       const probe = new ConnectClient({ baseUrl, cookies: saved.cookies });
       try {
-        if (await probe.checkAuthenticated()) {
+        const devices = await probe.devices();
+        const shellDevice =
+          devices.find((d) => d.online && d.shell) ??
+          devices.find((d) => d.shell);
+        if (!shellDevice) {
           return saved;
         }
+        const needsReauth = await probe.checkShellReauthRequired(
+          shellDevice.id,
+        );
+        if (!needsReauth) {
+          return saved;
+        }
+        targetPath = `/devices/${encodeURIComponent(shellDevice.id)}/remote-shell-session`;
       } catch {
-        // Session is expired or invalid; fall through to the browser flow.
+        // Session is expired or invalid; fall through to refresh / browser flow.
       }
     }
   }
 
-  // If the Connect session itself has expired, try to renew it silently
-  // using the Raspberry Pi ID session already stored in the browser profile.
+  // If the Connect session itself has expired or needs re-authentication, try
+  // to renew it silently using the Raspberry Pi ID session already stored in
+  // the browser profile.
   if (!options.force) {
     const refreshed = await autoRefreshSession({
       browserPath: options.browserPath,
       onStatus: options.onStatus,
+      targetPath,
     });
     if (refreshed) return refreshed;
   }
 
   const connectHost = new URL(baseUrl).hostname;
+  const targetUrl = resolveTargetUrl(baseUrl, targetPath);
+  const startUrl = targetUrl ? targetUrl.toString() : `${baseUrl}/sign-in`;
   const browserPath = findBrowser(options.browserPath);
   const status = options.onStatus ?? (() => {});
   const profile = ensureProfileDir();
@@ -409,16 +543,26 @@ export async function signIn(options: SignInOptions = {}): Promise<Session> {
   const client = new ConnectClient({ baseUrl, cookies: [] });
 
   try {
+    // When --force is passed, clear existing Connect cookies so the browser
+    // does not immediately reuse a stale session and close before sign-in.
+    if (options.force && !targetUrl) {
+      await context
+        .clearCookies({
+          domain: new RegExp(`^\\.?${escapeRegExp(connectHost)}$`, "i"),
+        })
+        .catch(() => {});
+    }
+
     const page = context.pages()[0] ?? (await context.newPage());
     try {
-      await page.goto(`${baseUrl}/sign-in`, {
+      await page.goto(startUrl, {
         waitUntil: "domcontentloaded",
         timeout: 45_000,
       });
     } catch (error) {
       if (closed || cancelled) throw new CancelledError();
       throw new PishError(
-        `Could not open ${baseUrl}/sign-in: ${errorMessage(error)}`,
+        `Could not open ${startUrl}: ${errorMessage(error)}`,
       );
     }
 
@@ -430,6 +574,8 @@ export async function signIn(options: SignInOptions = {}): Promise<Session> {
     let lastCookieSignature = "";
     let lastProblem = "";
     let signInComplete = false;
+    let sawSignInPage = false;
+    let navigatedToTarget = false;
 
     while (!signInComplete) {
       if (cancelled) throw new CancelledError();
@@ -469,6 +615,51 @@ export async function signIn(options: SignInOptions = {}): Promise<Session> {
       const signature = connectCookies
         .map((cookie) => `${cookie.name}=${cookie.value}`)
         .join(";");
+
+      if (targetUrl) {
+        let onTargetShell = false;
+        let onDevicesAfterSignIn = false;
+        for (const p of context.pages()) {
+          try {
+            const url = new URL(p.url());
+            if (url.hostname === connectHost) {
+              if (url.pathname.startsWith("/sign-in")) sawSignInPage = true;
+              if (url.pathname === targetUrl.pathname) {
+                if (
+                  connectCookies.length > 0 &&
+                  (await isTargetShellReady(p, targetUrl))
+                ) {
+                  onTargetShell = true;
+                  break;
+                }
+              } else if (
+                sawSignInPage &&
+                !navigatedToTarget &&
+                url.pathname === "/devices"
+              ) {
+                onDevicesAfterSignIn = true;
+              }
+            }
+          } catch {
+            // Ignore pages without a normal URL.
+          }
+        }
+        if (onTargetShell) {
+          client.setCookies(connectCookies);
+          signInComplete = true;
+          continue;
+        }
+        if (onDevicesAfterSignIn) {
+          navigatedToTarget = true;
+          await page
+            .goto(targetUrl.toString(), {
+              waitUntil: "domcontentloaded",
+              timeout: 45_000,
+            })
+            .catch(() => {});
+        }
+        continue;
+      }
 
       let onConnectPage = false;
       for (const p of context.pages()) {
