@@ -155,3 +155,7 @@ Optional repository secrets for automated publishing:
 - `src/cookies.ts` — Cookie jar implementation with `Set-Cookie` parsing and persistence tracking
 - `src/config.ts` — Config paths and atomic session file persistence
 - `src/errors.ts` — Error types (`PishError`, `SessionExpiredError`, `ReauthRequiredError`, `CancelledError`)
+
+## License
+
+MIT License — see [`LICENSE`](LICENSE).

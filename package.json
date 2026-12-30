@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Terminal client for the Raspberry Pi Connect remote shell",
   "type": "module",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/josephabbey/rpi-connect-client.git"
@@ -24,6 +25,7 @@
   "files": [
     "bin/pish.mjs",
     "scripts/postinstall.mjs",
+    "LICENSE",
     "README.md"
   ],
   "os": [

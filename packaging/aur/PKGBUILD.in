@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc='Terminal client for the Raspberry Pi Connect remote shell'
 arch=('x86_64' 'aarch64')
 url='https://github.com/josephabbey/rpi-connect-client'
-license=('custom')
+license=('MIT')
 depends=('glibc')
 optdepends=(
   'chromium: browser for Raspberry Pi ID sign-in'
@@ -22,4 +22,5 @@ sha256sums_aarch64=('__SHA256_ARM64__')
 
 package() {
   install -Dm755 "${srcdir}/pish" "${pkgdir}/usr/bin/pish"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

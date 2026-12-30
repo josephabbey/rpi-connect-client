@@ -17,6 +17,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 PKG_DIR="${WORK_DIR}/pish_${VERSION}_${DEB_ARCH}"
 mkdir -p "${PKG_DIR}/DEBIAN" "${PKG_DIR}/usr/bin"
 install -m 0755 "$BINARY_PATH" "${PKG_DIR}/usr/bin/pish"
+if [[ -f LICENSE ]]; then
+  install -Dm644 LICENSE "${PKG_DIR}/usr/share/doc/pish/copyright"
+fi
 
 INSTALLED_SIZE="$(du -sk "${PKG_DIR}/usr" | awk '{print $1}')"
 

@@ -124,7 +124,8 @@ jobs:
 
       - name: Package tarball
         run: |
-          tar -C dist/bin -czf "dist/assets/pish-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" pish
+          cp LICENSE dist/bin/LICENSE
+          tar -C dist/bin -czf "dist/assets/pish-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" pish LICENSE
 
       - name: Build Debian package
         if: matrix.deb_arch != ''
