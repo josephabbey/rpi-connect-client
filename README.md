@@ -12,7 +12,7 @@ Connect directly to your Raspberry Pi devices from your terminal over WebRTC ins
 
 ## Installation
 
-Prebuilt standalone executables are published on [GitHub Releases](https://github.com/josephabbey/rpi-connect-client/releases) for Linux (`x64`, `arm64`) and macOS (`x64`, `arm64`).
+Prebuilt standalone executables are published on [GitHub Releases](https://github.com/josephabbey/rpi-connect-client/releases) for Linux (`x64`, `arm64`), macOS (`x64`, `arm64`), and Windows (`x64`). Windows downloads are ZIP files containing `pish.exe` and the license; Unix downloads are `.tar.gz` archives.
 
 ### Standalone Script (Linux & macOS)
 
@@ -30,6 +30,16 @@ bun install -g rpi-connect-client
 ```
 
 The npm package downloads and verifies the standalone executable matching your platform and architecture from GitHub Releases during `postinstall` (no Bun required).
+
+### Windows / WinGet
+
+The Windows x64 executable is published through the WinGet community repository. Install it with:
+
+```powershell
+winget install JosephAbbey.Pish
+```
+
+You can also download the standalone ZIP directly from GitHub Releases.
 
 ### Debian / Ubuntu (APT)
 
@@ -131,7 +141,7 @@ bun run build     # Compile standalone executable to dist/pish
 
 ### Releasing
 
-Tagging a commit with `vX.Y.Z` (matching `package.json` and `src/cli.ts`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds standalone executables, publishes GitHub Releases (including `SHA256SUMS`, `.deb` packages, and `install.sh`), deploys the APT repository via GitHub Pages artifacts, and publishes to npm. The `publish-aur` job is currently disabled with `if: false` and can be re-enabled when ready. npm publishing uses trusted publishing; configure the package's npm Trusted Publisher for this GitHub repository, workflow file `.github/workflows/release.yml`, and environment `npm`.
+Tagging a commit with `vX.Y.Z` (matching `package.json` and `src/cli.ts`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml). It builds standalone executables for Linux, macOS, and Windows, publishes GitHub Release archives and checksums, publishes Debian packages and the APT repository via GitHub Pages artifacts, publishes npm, and submits a WinGet manifest pull request. The `publish-aur` job remains disabled with `if: false`. npm publishing uses trusted publishing; configure the npm Trusted Publisher for this repository, workflow file `.github/workflows/release.yml`, and environment `npm`. WinGet submission requires `WINGET_GITHUB_TOKEN` with permission to create pull requests in `microsoft/winget-pkgs`, available to the `winget` environment.
 
 Optional repository secrets for automated publishing:
 
@@ -139,6 +149,7 @@ Optional repository secrets for automated publishing:
 | ---------------------------- | ------------- | ---------------------------------------------------------- |
 | `APT_GPG_PRIVATE_KEY`        | `publish-apt` | Armored GPG private key for signing the APT `Release` file |
 | `APT_GPG_PASSPHRASE`         | `publish-apt` | Passphrase for `APT_GPG_PRIVATE_KEY` (if encrypted)        |
+| `WINGET_GITHUB_TOKEN`        | `publish-winget` | GitHub token for submitting WinGet manifest pull requests |
 | `AUR_SSH_PRIVATE_KEY`        | `publish-aur` | SSH private key authorized to push to `aur.archlinux.org`  |
 | `AUR_USERNAME` / `AUR_EMAIL` | `publish-aur` | Git author name and email for AUR commits                  |
 | `AUR_PACKAGE_NAME`           | `publish-aur` | AUR package name (default: `pish-bin`)                     |
