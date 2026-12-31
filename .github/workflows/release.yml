@@ -101,6 +101,10 @@ jobs:
             arch: x64
             bun_target: bun-windows-x64
             deb_arch: ""
+          - os: windows
+            arch: arm64
+            bun_target: bun-windows-arm64
+            deb_arch: ""
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,7 +148,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item LICENSE dist/bin/LICENSE
-          Compress-Archive -Path dist/bin/pish.exe,dist/bin/LICENSE -DestinationPath "dist/assets/pish-windows-x64.zip"
+          Compress-Archive -Path dist/bin/pish.exe,dist/bin/LICENSE -DestinationPath "dist/assets/pish-windows-${{ matrix.arch }}.zip"
 
       - name: Package Unix executable
         if: matrix.os != 'windows'
@@ -331,8 +335,9 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         shell: pwsh
         run: |
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-x64.zip"
-          .\wingetcreate.exe new $url --id JosephAbbey.Pish --version $env:VERSION --submit --token $env:WINGET_CREATE_GITHUB_TOKEN --name pish --publisher "Joseph Abbey" --description "Terminal client for the Raspberry Pi Connect remote shell" --homepage https://github.com/${{ github.repository }} --license MIT --silent
+          $urlX64 = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-x64.zip"
+          $urlArm64 = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-arm64.zip"
+          .\wingetcreate.exe new $urlX64 $urlArm64 --id JosephAbbey.Pish --version $env:VERSION --submit --token $env:WINGET_CREATE_GITHUB_TOKEN --name pish --publisher "Joseph Abbey" --description "Terminal client for the Raspberry Pi Connect remote shell" --homepage https://github.com/${{ github.repository }} --license MIT --silent
 
   publish-aur:
     # Disabled for now; remove `if: false` to re-enable AUR publishing.

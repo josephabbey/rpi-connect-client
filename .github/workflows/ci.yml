@@ -66,3 +66,6 @@ jobs:
           bun build --compile --minify --target=bun-windows-x64 src/cli.ts --outfile dist/pish.exe
           ./dist/pish.exe --version
           ./dist/pish.exe --help | Out-Null
+      - name: Cross-build Windows ARM64 executable
+        shell: pwsh
+        run: bun build --compile --minify --target=bun-windows-arm64 src/cli.ts --outfile dist/pish-arm64.exe
