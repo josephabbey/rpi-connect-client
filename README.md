@@ -25,7 +25,8 @@ You can customize the install with `PISH_VERSION` (e.g. `v0.1.0`) and `PISH_INST
 ### npm
 
 ```bash
-npm install -g pish
+npm install -g rpi-connect-client
+bun install -g rpi-connect-client
 ```
 
 The npm package downloads and verifies the standalone executable matching your platform and architecture from GitHub Releases during `postinstall` (no Bun required).
@@ -54,8 +55,8 @@ yay -S pish-bin
 git clone https://github.com/josephabbey/rpi-connect-client.git
 cd rpi-connect-client
 bun install
-bun run build   # builds standalone executable at dist/pish
-bun link        # optional: installs `pish` on your PATH
+bun run build                 # builds standalone executable at dist/pish
+bun link rpi-connect-client   # optional: installs `pish` on your PATH
 ```
 
 If you don't run `bun link`, replace `pish` in the examples below with `bun run start --` (or `bun run src/cli.ts`).
@@ -101,12 +102,12 @@ pish --version                             Show the version
 
 ## Environment Variables
 
-| Variable | Description |
-| --- | --- |
-| `PISH_BROWSER` | Chromium-based browser executable name or path for sign-in (falls back to `CHROME_BIN`, then auto-detection across `PATH`, standard install paths, and Playwright's cache) |
-| `PISH_CONFIG_DIR` | Directory for the saved session and browser profile (default: `$XDG_CONFIG_HOME/pish` or `~/.config/pish`) |
-| `PISH_CONNECT_URL` | Override the Raspberry Pi Connect base URL (default: `https://connect.raspberrypi.com`) |
-| `PISH_DEBUG` | When set, print full stack traces for unexpected errors |
+| Variable           | Description                                                                                                                                                                |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PISH_BROWSER`     | Chromium-based browser executable name or path for sign-in (falls back to `CHROME_BIN`, then auto-detection across `PATH`, standard install paths, and Playwright's cache) |
+| `PISH_CONFIG_DIR`  | Directory for the saved session and browser profile (default: `$XDG_CONFIG_HOME/pish` or `~/.config/pish`)                                                                 |
+| `PISH_CONNECT_URL` | Override the Raspberry Pi Connect base URL (default: `https://connect.raspberrypi.com`)                                                                                    |
+| `PISH_DEBUG`       | When set, print full stack traces for unexpected errors                                                                                                                    |
 
 ## How It Works
 
@@ -130,18 +131,17 @@ bun run build     # Compile standalone executable to dist/pish
 
 ### Releasing
 
-Tagging a commit with `vX.Y.Z` (matching `package.json` and `src/cli.ts`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds standalone executables, publishes GitHub Releases (including `SHA256SUMS`, `.deb` packages, and `install.sh`), and deploys the APT repository via GitHub Pages artifacts. The `publish-npm` and `publish-aur` jobs are currently disabled with `if: false` and can be re-enabled when ready.
+Tagging a commit with `vX.Y.Z` (matching `package.json` and `src/cli.ts`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds standalone executables, publishes GitHub Releases (including `SHA256SUMS`, `.deb` packages, and `install.sh`), deploys the APT repository via GitHub Pages artifacts, and publishes to npm. The `publish-aur` job is currently disabled with `if: false` and can be re-enabled when ready. npm publishing uses trusted publishing; configure the package's npm Trusted Publisher for this GitHub repository, workflow file `.github/workflows/release.yml`, and environment `npm`.
 
 Optional repository secrets for automated publishing:
 
-| Secret | Used by | Description |
-| --- | --- | --- |
-| `NPM_TOKEN` | `publish-npm` | npm access token with publish permission |
-| `APT_GPG_PRIVATE_KEY` | `publish-apt` | Armored GPG private key for signing the APT `Release` file |
-| `APT_GPG_PASSPHRASE` | `publish-apt` | Passphrase for `APT_GPG_PRIVATE_KEY` (if encrypted) |
-| `AUR_SSH_PRIVATE_KEY` | `publish-aur` | SSH private key authorized to push to `aur.archlinux.org` |
-| `AUR_USERNAME` / `AUR_EMAIL` | `publish-aur` | Git author name and email for AUR commits |
-| `AUR_PACKAGE_NAME` | `publish-aur` | AUR package name (default: `pish-bin`) |
+| Secret                       | Used by       | Description                                                |
+| ---------------------------- | ------------- | ---------------------------------------------------------- |
+| `APT_GPG_PRIVATE_KEY`        | `publish-apt` | Armored GPG private key for signing the APT `Release` file |
+| `APT_GPG_PASSPHRASE`         | `publish-apt` | Passphrase for `APT_GPG_PRIVATE_KEY` (if encrypted)        |
+| `AUR_SSH_PRIVATE_KEY`        | `publish-aur` | SSH private key authorized to push to `aur.archlinux.org`  |
+| `AUR_USERNAME` / `AUR_EMAIL` | `publish-aur` | Git author name and email for AUR commits                  |
+| `AUR_PACKAGE_NAME`           | `publish-aur` | AUR package name (default: `pish-bin`)                     |
 
 ### Project Layout
 

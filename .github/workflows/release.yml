@@ -185,13 +185,13 @@ jobs:
           fi
 
   publish-npm:
-    # Disabled for now; remove `if: false` to re-enable npm publishing.
-    if: false
     needs: [verify, release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+    environment:
+      name: npm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -199,19 +199,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          registry-url: "https://registry.npmjs.org"
+          node-version: 24
+          package-manager-cache: false
 
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
-            echo "::warning::NPM_TOKEN secret is not set; skipping npm publish."
-            echo "### npm" >> "$GITHUB_STEP_SUMMARY"
-            echo "Skipped: \`NPM_TOKEN\` secret is not configured." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           npm publish --access public
           echo "### npm" >> "$GITHUB_STEP_SUMMARY"
           echo "Published \`$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")\`." >> "$GITHUB_STEP_SUMMARY"

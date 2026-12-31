@@ -1,6 +1,6 @@
 {
-  "name": "pish",
-  "version": "1.0.0",
+  "name": "rpi-connect-client",
+  "version": "1.0.1",
   "description": "Terminal client for the Raspberry Pi Connect remote shell",
   "type": "module",
   "license": "MIT",
