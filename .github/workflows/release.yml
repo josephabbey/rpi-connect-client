@@ -152,7 +152,9 @@ jobs:
 
       - name: Package Unix executable
         if: matrix.os != 'windows'
-        run: tar -C dist/bin -czf "dist/assets/pish-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" pish LICENSE
+        run: |
+          cp LICENSE dist/bin/LICENSE
+          tar -C dist/bin -czf "dist/assets/pish-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" pish LICENSE
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
