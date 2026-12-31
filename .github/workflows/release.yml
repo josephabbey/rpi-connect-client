@@ -339,7 +339,7 @@ jobs:
         run: |
           $urlX64 = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-x64.zip"
           $urlArm64 = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-arm64.zip"
-          .\wingetcreate.exe new $urlX64 $urlArm64 --id JosephAbbey.Pish --version $env:VERSION --submit --token $env:WINGET_CREATE_GITHUB_TOKEN --name pish --publisher "Joseph Abbey" --description "Terminal client for the Raspberry Pi Connect remote shell" --homepage https://github.com/${{ github.repository }} --license MIT --silent
+          .\wingetcreate.exe new "$urlX64, $urlArm64" --submit --token $env:WINGET_CREATE_GITHUB_TOKEN
 
   publish-aur:
     # Disabled for now; remove `if: false` to re-enable AUR publishing.
