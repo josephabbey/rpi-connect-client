@@ -358,7 +358,7 @@ jobs:
           $x64 = (Get-FileHash dist/pish-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           $arm64 = (Get-FileHash dist/pish-windows-arm64.zip -Algorithm SHA256).Hash.ToLower()
           @"
-          # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
           PackageIdentifier: JosephAbbey.Pish
           PackageVersion: $env:VERSION
           DefaultLocale: en-US
@@ -366,7 +366,7 @@ jobs:
           ManifestVersion: 1.10.0
           "@ | Set-Content "$dir/JosephAbbey.Pish.yaml" -Encoding utf8
           @"
-          # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
           PackageIdentifier: JosephAbbey.Pish
           PackageVersion: $env:VERSION
           PackageLocale: en-US
@@ -379,7 +379,7 @@ jobs:
           ManifestVersion: 1.10.0
           "@ | Set-Content "$dir/JosephAbbey.Pish.locale.en-US.yaml" -Encoding utf8
           @"
-          # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
           PackageIdentifier: JosephAbbey.Pish
           PackageVersion: $env:VERSION
           Installers:
@@ -402,6 +402,7 @@ jobs:
           ManifestType: installer
           ManifestVersion: 1.10.0
           "@ | Set-Content "$dir/JosephAbbey.Pish.installer.yaml" -Encoding utf8
+          Get-ChildItem $dir
           .\wingetcreate.exe submit --prtitle "JosephAbbey.Pish $env:VERSION" --no-open (Resolve-Path $dir).Path
 
   publish-aur:
