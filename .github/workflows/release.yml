@@ -225,9 +225,15 @@ jobs:
 
       - name: Publish to npm
         run: |
-          npm publish --access public
+          PACKAGE="$(node -p "require('./package.json').name")"
+          VERSION="$(node -p "require('./package.json').version")"
+          if npm view "${PACKAGE}@${VERSION}" version >/dev/null 2>&1; then
+            echo "${PACKAGE}@${VERSION} is already published; skipping."
+          else
+            npm publish --access public
+          fi
           echo "### npm" >> "$GITHUB_STEP_SUMMARY"
-          echo "Published \`$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Processed \`${PACKAGE}@${VERSION}\`." >> "$GITHUB_STEP_SUMMARY"
 
   publish-apt:
     needs: [verify, release]
@@ -352,6 +358,7 @@ jobs:
           $x64 = (Get-FileHash dist/pish-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           $arm64 = (Get-FileHash dist/pish-windows-arm64.zip -Algorithm SHA256).Hash.ToLower()
           @"
+          # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
           PackageIdentifier: JosephAbbey.Pish
           PackageVersion: $env:VERSION
           DefaultLocale: en-US
@@ -359,6 +366,7 @@ jobs:
           ManifestVersion: 1.10.0
           "@ | Set-Content "$dir/JosephAbbey.Pish.yaml" -Encoding utf8
           @"
+          # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
           PackageIdentifier: JosephAbbey.Pish
           PackageVersion: $env:VERSION
           PackageLocale: en-US
@@ -371,6 +379,7 @@ jobs:
           ManifestVersion: 1.10.0
           "@ | Set-Content "$dir/JosephAbbey.Pish.locale.en-US.yaml" -Encoding utf8
           @"
+          # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
           PackageIdentifier: JosephAbbey.Pish
           PackageVersion: $env:VERSION
           Installers:
@@ -393,7 +402,7 @@ jobs:
           ManifestType: installer
           ManifestVersion: 1.10.0
           "@ | Set-Content "$dir/JosephAbbey.Pish.installer.yaml" -Encoding utf8
-          .\wingetcreate.exe submit --prtitle "JosephAbbey.Pish $env:VERSION" --no-open $dir
+          .\wingetcreate.exe submit --prtitle "JosephAbbey.Pish $env:VERSION" --no-open (Resolve-Path $dir).Path
 
   publish-aur:
     # Disabled for now; remove `if: false` to re-enable AUR publishing.
