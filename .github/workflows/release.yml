@@ -327,6 +327,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets-windows-x64
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets-windows-arm64
+          path: dist
       - name: Download wingetcreate
         shell: pwsh
         run: |
@@ -337,9 +345,55 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         shell: pwsh
         run: |
-          $urlX64 = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-x64.zip"
-          $urlArm64 = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/pish-windows-arm64.zip"
-          .\wingetcreate.exe new "$urlX64, $urlArm64" --submit --token $env:WINGET_CREATE_GITHUB_TOKEN
+          $ErrorActionPreference = 'Stop'
+          $base = "https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}"
+          $dir = "manifests/JosephAbbey/Pish/$env:VERSION"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $x64 = (Get-FileHash dist/pish-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          $arm64 = (Get-FileHash dist/pish-windows-arm64.zip -Algorithm SHA256).Hash.ToLower()
+          @"
+          PackageIdentifier: JosephAbbey.Pish
+          PackageVersion: $env:VERSION
+          DefaultLocale: en-US
+          ManifestType: version
+          ManifestVersion: 1.10.0
+          "@ | Set-Content "$dir/JosephAbbey.Pish.yaml" -Encoding utf8
+          @"
+          PackageIdentifier: JosephAbbey.Pish
+          PackageVersion: $env:VERSION
+          PackageLocale: en-US
+          Publisher: Joseph Abbey
+          PackageName: pish
+          License: MIT
+          ShortDescription: Terminal client for Raspberry Pi Connect remote shell
+          PackageUrl: https://github.com/${{ github.repository }}
+          ManifestType: defaultLocale
+          ManifestVersion: 1.10.0
+          "@ | Set-Content "$dir/JosephAbbey.Pish.locale.en-US.yaml" -Encoding utf8
+          @"
+          PackageIdentifier: JosephAbbey.Pish
+          PackageVersion: $env:VERSION
+          Installers:
+            - Architecture: x64
+              InstallerType: zip
+              NestedInstallerType: portable
+              NestedInstallerFiles:
+                - RelativeFilePath: pish.exe
+                  PortableCommandAlias: pish
+              InstallerUrl: $base/pish-windows-x64.zip
+              InstallerSha256: $x64
+            - Architecture: arm64
+              InstallerType: zip
+              NestedInstallerType: portable
+              NestedInstallerFiles:
+                - RelativeFilePath: pish.exe
+                  PortableCommandAlias: pish
+              InstallerUrl: $base/pish-windows-arm64.zip
+              InstallerSha256: $arm64
+          ManifestType: installer
+          ManifestVersion: 1.10.0
+          "@ | Set-Content "$dir/JosephAbbey.Pish.installer.yaml" -Encoding utf8
+          .\wingetcreate.exe submit --prtitle "JosephAbbey.Pish $env:VERSION" --no-open $dir
 
   publish-aur:
     # Disabled for now; remove `if: false` to re-enable AUR publishing.
