@@ -55,7 +55,7 @@ _pish_completions() {
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
   command="\${COMP_WORDS[1]}"
   if [[ \${COMP_CWORD} -eq 1 ]]; then
-    COMPREPLY=( $(compgen -W "signin sign-in login devices ls signout sign-out logout completions help --help --version" -- "$cur") )
+    COMPREPLY=( $(compgen -W "signin sign-in login devices ls signout sign-out logout completions help --help --version $(pish devices 2>/dev/null | awk 'NR > 1 {print $1}')" -- "$cur") )
   elif [[ "$command" == "completions" && \${COMP_CWORD} -eq 2 ]]; then
     COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
   elif [[ "$command" == "signin" || "$command" == "sign-in" || "$command" == "login" ]]; then
@@ -84,6 +84,11 @@ _pish() {
     _values 'shell' bash zsh fish
   elif [[ \${words[2]} == (signin|sign-in|login) ]]; then
     _arguments '--force[Force a fresh sign-in]' '--browser[Browser executable]:path:' '-h[Show help]' '--help[Show help]'
+  elif (( CURRENT == 2 )); then
+    local -a devices
+    devices=(\${(f)"$(pish devices 2>/dev/null | awk 'NR > 1 {print $1}')"})
+    _describe 'device' devices
+    _arguments '--relay[Force traffic through a TURN relay]' '-h[Show help]' '--help[Show help]'
   else
     _arguments '--relay[Force traffic through a TURN relay]' '-h[Show help]' '--help[Show help]'
   fi
@@ -98,6 +103,7 @@ complete -c pish -n '__fish_use_subcommand' -a 'devices ls' -d 'List devices'
 complete -c pish -n '__fish_use_subcommand' -a 'signout sign-out logout' -d 'Sign out'
 complete -c pish -n '__fish_use_subcommand' -a completions -d 'Print shell completions'
 complete -c pish -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'
+complete -c pish -n '__fish_use_subcommand' -a '(pish devices 2>/dev/null | awk "NR > 1 {print \$1}")' -d 'Device'
 complete -c pish -n '__fish_seen_subcommand_from signin sign-in login' -l force -d 'Force a fresh sign-in'
 complete -c pish -n '__fish_seen_subcommand_from signin sign-in login' -l browser -r -d 'Browser executable'
 complete -c pish -n '__fish_seen_subcommand_from signin sign-in login' -s h -l help -d 'Show help'
