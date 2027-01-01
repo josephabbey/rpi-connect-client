@@ -90,6 +90,7 @@ pish raspberrypi
 pish signin [--force] [--browser <path>]   Sign in with a Raspberry Pi ID
 pish devices                               List devices on this account
 pish <device> [--relay]                    Open a remote shell on a device
+pish completions <bash|zsh|fish>           Print shell completion definitions
 pish signout                               Remove the saved session and browser profile
 pish --help                                Show help
 pish --version                             Show the version
@@ -103,6 +104,12 @@ pish --version                             Show the version
   - `--browser <path>` selects a specific Chromium/Chrome executable.
 - **`pish devices`** (alias: `ls`)
   - Prints a table with `NAME`, `STATUS`, `SHELL`, `VERSION`, and `ID`.
+- **`pish completions <shell>`**
+  - Prints completion definitions for Bash, Zsh, or Fish. Add the output to the shell's startup configuration, for example:
+    - Bash: `source <(pish completions bash)`
+    - Zsh: `source <(pish completions zsh)`
+    - Oh My Zsh: `mkdir -p "$ZSH_CUSTOM/completions" && pish completions zsh > "$ZSH_CUSTOM/completions/_pish"`
+    - Fish: `pish completions fish | source`
 - **`pish <device>`**
   - Matches devices by ID (exact or case-insensitive) or by name (case-insensitive, with or without a `.local` suffix).
   - `--relay` forces WebRTC traffic through a TURN relay (`iceTransportPolicy: "relay"`).

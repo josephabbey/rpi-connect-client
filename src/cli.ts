@@ -28,6 +28,7 @@ Usage:
   pish signin [--browser <path>]   Sign in with a Raspberry Pi ID (opens a browser)
   pish <device> [--relay]          Open a remote shell on a device (name or ID)
   pish devices                     List devices on this account
+  pish completions <shell>         Print shell completions (bash, zsh, fish)
   pish signout                     Remove the saved session and browser profile
   pish --help                      Show this help
   pish --version                   Show the version
@@ -41,6 +42,83 @@ Environment:
   PISH_CONFIG_DIR    Directory for the session and browser profile
                      (default: ~/.config/pish)
 `;
+
+const COMPLETION_SHELLS = ["bash", "zsh", "fish"] as const;
+type CompletionShell = (typeof COMPLETION_SHELLS)[number];
+
+function completionScript(shell: CompletionShell): string {
+  if (shell === "bash") {
+    return `# Bash completion for pish
+_pish_completions() {
+  local cur prev command
+  cur="\${COMP_WORDS[COMP_CWORD]}"
+  prev="\${COMP_WORDS[COMP_CWORD-1]}"
+  command="\${COMP_WORDS[1]}"
+  if [[ \${COMP_CWORD} -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "signin sign-in login devices ls signout sign-out logout completions help --help --version" -- "$cur") )
+  elif [[ "$command" == "completions" && \${COMP_CWORD} -eq 2 ]]; then
+    COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
+  elif [[ "$command" == "signin" || "$command" == "sign-in" || "$command" == "login" ]]; then
+    if [[ "$prev" == "--browser" ]]; then return; fi
+    COMPREPLY=( $(compgen -W "--force --browser --help" -- "$cur") )
+  elif [[ "$command" != "devices" && "$command" != "ls" && "$command" != "signout" && "$command" != "sign-out" && "$command" != "logout" ]]; then
+    COMPREPLY=( $(compgen -W "--relay --help" -- "$cur") )
+  fi
+}
+complete -F _pish_completions pish
+`;
+  }
+  if (shell === "zsh") {
+    return `#compdef pish
+_pish() {
+  local -a commands
+  commands=(
+    'signin:Sign in' 'sign-in:Sign in' 'login:Sign in'
+    'devices:List devices' 'ls:List devices'
+    'signout:Sign out' 'sign-out:Sign out' 'logout:Sign out'
+    'completions:Print shell completions' 'help:Show help'
+  )
+  if (( CURRENT == 2 )); then
+    _describe 'command' commands
+  elif [[ \${words[2]} == completions ]] && (( CURRENT == 3 )); then
+    _values 'shell' bash zsh fish
+  elif [[ \${words[2]} == (signin|sign-in|login) ]]; then
+    _arguments '--force[Force a fresh sign-in]' '--browser[Browser executable]:path:' '-h[Show help]' '--help[Show help]'
+  else
+    _arguments '--relay[Force traffic through a TURN relay]' '-h[Show help]' '--help[Show help]'
+  fi
+}
+_pish "$@"
+`;
+  }
+  return `# Fish completion for pish
+complete -c pish -f
+complete -c pish -n '__fish_use_subcommand' -a 'signin sign-in login' -d 'Sign in'
+complete -c pish -n '__fish_use_subcommand' -a 'devices ls' -d 'List devices'
+complete -c pish -n '__fish_use_subcommand' -a 'signout sign-out logout' -d 'Sign out'
+complete -c pish -n '__fish_use_subcommand' -a completions -d 'Print shell completions'
+complete -c pish -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'
+complete -c pish -n '__fish_seen_subcommand_from signin sign-in login' -l force -d 'Force a fresh sign-in'
+complete -c pish -n '__fish_seen_subcommand_from signin sign-in login' -l browser -r -d 'Browser executable'
+complete -c pish -n '__fish_seen_subcommand_from signin sign-in login' -s h -l help -d 'Show help'
+complete -c pish -n 'not __fish_seen_subcommand_from signin sign-in login devices ls signout sign-out logout completions' -l relay -d 'Force traffic through a TURN relay'
+complete -c pish -s h -l help -d 'Show help'
+complete -c pish -s v -l version -d 'Show version'
+`;
+}
+
+async function commandCompletions(args: string[]): Promise<number> {
+  if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) {
+    writeOut("Usage: pish completions <bash|zsh|fish>\n\nPrint shell completion definitions to stdout.\n");
+    return 0;
+  }
+  const shell = args[0];
+  if (args.length !== 1 || !COMPLETION_SHELLS.includes(shell as CompletionShell)) {
+    throw new PishError("Usage: pish completions <bash|zsh|fish>");
+  }
+  writeOut(completionScript(shell as CompletionShell));
+  return 0;
+}
 
 function writeOut(text: string): void {
   process.stdout.write(text);
@@ -433,6 +511,9 @@ async function dispatch(argv: string[]): Promise<number> {
   }
   if (first === "devices" || first === "ls") {
     return commandDevices(argv.slice(1));
+  }
+  if (first === "completions") {
+    return commandCompletions(argv.slice(1));
   }
   return commandConnect(argv);
 }
