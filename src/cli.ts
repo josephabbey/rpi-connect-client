@@ -78,15 +78,14 @@ _pish() {
     'signout:Sign out' 'sign-out:Sign out' 'logout:Sign out'
     'completions:Print shell completions' 'help:Show help'
   )
-  if (( CURRENT == 2 )); then
-    _describe 'command' commands
-  elif [[ \${words[2]} == completions ]] && (( CURRENT == 3 )); then
+  if [[ \${words[2]} == completions ]] && (( CURRENT == 3 )); then
     _values 'shell' bash zsh fish
   elif [[ \${words[2]} == (signin|sign-in|login) ]]; then
     _arguments '--force[Force a fresh sign-in]' '--browser[Browser executable]:path:' '-h[Show help]' '--help[Show help]'
   elif (( CURRENT == 2 )); then
     local -a devices
     devices=(\${(f)"$(pish devices 2>/dev/null | awk 'NR > 1 {print $1}')"})
+    _describe 'command' commands
     _describe 'device' devices
     _arguments '--relay[Force traffic through a TURN relay]' '-h[Show help]' '--help[Show help]'
   else
