@@ -204,6 +204,7 @@ jobs:
           else
             gh release create "$TAG" --title "$TAG" --generate-notes dist/*
           fi
+          gh release edit "$TAG" --draft=false
 
   publish-npm:
     needs: [verify, release]
